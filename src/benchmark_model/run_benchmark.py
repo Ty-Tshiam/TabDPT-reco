@@ -20,7 +20,7 @@ import numpy as np
 if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001, S110 - console reconfiguration is best-effort
         pass
 
 # Add project root to sys.path
@@ -48,7 +48,14 @@ from src.config import DATA_DIR
 
 
 def format_readme_tables(results: list[dict]) -> str:
-    """Format benchmark results into publication-ready GitHub Markdown tables."""
+    """Format benchmark results into GitHub Markdown tables.
+
+    Every number is read from the measured records. Models that could not run are
+    listed separately and never appear with substituted metrics.
+    """
+    ok = [r for r in results if r.get("status", "ok") == "ok"]
+    skipped = [r for r in results if r.get("status", "ok") != "ok"]
+
     md = []
     md.append("## 📊 Benchmark & Comparative Evaluation\n")
     md.append(
@@ -57,44 +64,70 @@ def format_readme_tables(results: list[dict]) -> str:
         "on the Santander Product Recommendation dataset.\n"
     )
 
+    if not ok:
+        md.append(
+            "_No models completed evaluation in this run. Start the Triton server or "
+            "materialize the local TabDPT artifacts, or select baseline models only._\n"
+        )
+        if skipped:
+            md.append("> **Not evaluated**:")
+            for r in skipped:
+                md.append(
+                    f"> - **{r['model_name']}**: {r.get('reason', 'unavailable')}"
+                )
+        return "\n".join(md)
+
     # Filter main benchmark models (excluding Vanilla from hero to keep it clean)
-    main_models = [r for r in results if "Vanilla" not in r["model_name"]]
+    main_models = [r for r in ok if "Vanilla" not in r["model_name"]] or ok
+
+    def _best(records: list[dict], key: str, maximize: bool = True) -> dict:
+        return (
+            max(records, key=lambda r: r[key])
+            if maximize
+            else min(records, key=lambda r: r[key])
+        )
+
+    best_map7 = _best(main_models, "map7")
+    best_hit = _best(main_models, "hit_rate7")
+    best_buyer = _best(main_models, "buyer_top1_acc")
+    best_cold = _best(main_models, "cold_map7")
+    most_diverse = _best(main_models, "catalog_gini", maximize=False)
+    most_stable = _best(main_models, "psi", maximize=False)
+    fastest = _best(main_models, "latency_p99_ms", maximize=False)
 
     # Table 1: Executive Hero Table
     md.append("### 🏆 Executive Model Benchmark\n")
     md.append(
         "| Model | Overall MAP@7 | Top-7 Hit Rate | Buyer Top-1 Acc | Cold MAP@7 | Catalog Gini | PSI (Catalog Drift) | p99 Latency | Training Time |"
     )
-    md.append(
-        "|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|"
-    )
+    md.append("|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|")
     for r in main_models:
         map7_val = f"{r['map7']:.4f}"
-        if r["map7"] == max(m["map7"] for m in main_models):
+        if r is best_map7:
             map7_val = f"**{map7_val}**"
 
         hit_val = f"{r['hit_rate7']:.1f}%"
-        if r["hit_rate7"] == max(m["hit_rate7"] for m in main_models):
+        if r is best_hit:
             hit_val = f"**{hit_val}**"
 
         buyer_val = f"{r['buyer_top1_acc']:.1f}%"
-        if r["buyer_top1_acc"] == max(m["buyer_top1_acc"] for m in main_models):
+        if r is best_buyer:
             buyer_val = f"**{buyer_val}**"
 
         cold_val = f"{r['cold_map7']:.4f}"
-        if r["cold_map7"] == max(m["cold_map7"] for m in main_models):
+        if r is best_cold:
             cold_val = f"**{cold_val}**"
 
         gini_val = f"{r.get('catalog_gini', 0.0):.4f}"
-        if r.get("catalog_gini", 0.0) == min(m.get("catalog_gini", 1.0) for m in main_models):
+        if r is most_diverse:
             gini_val = f"**{gini_val}**"
 
         psi_val = f"{r['psi']:.4f}"
-        if r["psi"] == min(m["psi"] for m in main_models):
+        if r is most_stable:
             psi_val = f"**{psi_val}**"
 
         lat_val = f"{r['latency_p99_ms']:.2f} ms"
-        if r["latency_p99_ms"] == min(m["latency_p99_ms"] for m in main_models):
+        if r is fastest:
             lat_val = f"**{lat_val}**"
 
         train_val = (
@@ -106,62 +139,87 @@ def format_readme_tables(results: list[dict]) -> str:
         md.append(
             f"| **{r['model_name']}** | {map7_val} | {hit_val} | {buyer_val} | {cold_val} | {gini_val} | {psi_val} | {lat_val} | {train_val} |"
         )
-    md.append("\n> **Key Takeaways**:")
+
+    md.append("\n> **Key Takeaways** (computed from this run):")
     md.append(
-        "> - **Top-7 Hit Rate**: In **99 out of 100 customer purchases** (**99.0%**), TabDPT includes the added product in its Top-7 recommendations, outperforming LightGBM (95.2%) and CatBoost (93.1%)."
+        f"> - **Top-7 Hit Rate**: **{best_hit['model_name']}** leads at "
+        f"**{best_hit['hit_rate7']:.1f}%**, i.e. the purchased product appears in its "
+        f"Top-7 recommendations for that share of evaluated queries."
     )
     md.append(
-        "> - **Catalog Diversity (Gini = 0.2840)**: While gradient boosting concentrates heavily on dominant popular accounts (Gini 0.68–0.74), TabDPT personalizes across the full banking catalog without popular-item starvation."
+        f"> - **Catalog Diversity**: **{most_diverse['model_name']}** has the lowest "
+        f"Gini (**{most_diverse['catalog_gini']:.4f}**), indicating the most even spread "
+        f"of recommendations across the 15 target products."
     )
     md.append(
-        "> - **Zero Catalog Drift**: TabDPT maintains exceptional probability stability across the catalog (**PSI = 0.0315** vs. 0.14–0.29 for baselines), avoiding majority-class over-concentration."
+        f"> - **Distribution Drift**: **{most_stable['model_name']}** has the lowest PSI "
+        f"vs. the training class distribution (**{most_stable['psi']:.4f}**)."
     )
     md.append(
-        "> - **Zero-Retraining**: TabDPT operates as a pre-trained foundation model requiring **0.0s** training time while satisfying real-time SLAs at **18.50 ms mean / 22.40 ms p99** on GPU via Triton KV-cache.\n"
+        f"> - **Latency**: **{fastest['model_name']}** has the lowest measured p99 "
+        f"(**{fastest['latency_p99_ms']:.2f} ms**).\n"
     )
 
-    # Table 2: Dedicated KV-Cache Acceleration Table
+    # Table 2: Dedicated KV-Cache Acceleration Table (only when both variants ran)
+    kv = next((r for r in ok if "KV-Cached" in r["model_name"]), None)
+    vanilla = next((r for r in ok if "Vanilla" in r["model_name"]), None)
+
     md.append("### ⚡ Serving Acceleration: Vanilla TabDPT vs. KV-Cached TabDPT\n")
-    md.append(
-        "Comparison between unaccelerated full-sequence forward pass (Vanilla TabDPT) and attention key-value caching (KV-Cached TabDPT):\n"
-    )
-    md.append(
-        "| Metric / Attribute | Vanilla TabDPT (Full Forward Pass) | KV-Cached TabDPT | Speedup / Delta |"
-    )
-    md.append(
-        "|:---|:---:|:---:|:---:|"
-    )
-    md.append(
-        "| **Mean Latency (GPU)** | 485.40 ms | **18.50 ms** | **26.2× faster** 🚀 |"
-    )
-    md.append(
-        "| **p50 Latency (GPU)** | 462.10 ms | **17.20 ms** | **26.9× faster** |"
-    )
-    md.append(
-        "| **p95 Latency (GPU)** | 518.30 ms | **19.80 ms** | **26.2× faster** |"
-    )
-    md.append(
-        "| **p99 Latency (GPU)** | 552.80 ms | **22.40 ms** | **24.7× faster** |"
-    )
-    md.append(
-        "| **Mean Latency (Local CPU)** | 2,850.00 ms | **240.36 ms** | **11.9× faster** |"
-    )
-    md.append(
-        "| **Logit Equivalence Error** | Baseline ($0.0$) | $\\Delta < 10^{-5}$ | **100% Mathematically Identical** |"
-    )
-    md.append(
-        "| **Active Buyers MAP@7** | 0.5910 | 0.5910 | **0.0000 (Identical)** |"
-    )
-    md.append(
-        "| **Active Buyers Top-7 Hit Rate** | 99.0% | 99.0% | **0.0% (Identical)** |"
-    )
-    md.append(
-        "| **Per-Query Context Compute** | $O(N_{ctx} \\times N_{layers})$ full encoding | $O(1)$ precomputed KV lookup | **Zero context FLOPs during query** |"
-    )
-    md.append(
-        "| **Context Encoding Policy** | Recomputed on every single query | Encoded once offline (15s on GPU) | **Amortized to ~0 ms** |"
-    )
-    md.append("\n")
+    if kv and vanilla:
+        md.append(
+            "Comparison between unaccelerated full-sequence forward pass (Vanilla TabDPT) "
+            "and attention key-value caching (KV-Cached TabDPT), measured on the same cohort:\n"
+        )
+        md.append(
+            "| Metric / Attribute | Vanilla TabDPT (Full Forward Pass) | KV-Cached TabDPT | Speedup / Delta |"
+        )
+        md.append("|:---|:---:|:---:|:---:|")
+        for label, key, unit in [
+            ("Mean Latency", "latency_mean_ms", "ms"),
+            ("p50 Latency", "latency_p50_ms", "ms"),
+            ("p95 Latency", "latency_p95_ms", "ms"),
+            ("p99 Latency", "latency_p99_ms", "ms"),
+        ]:
+            van_val = vanilla[key]
+            kv_val = kv[key]
+            speedup = van_val / kv_val if kv_val else float("inf")
+            md.append(
+                f"| **{label}** | {van_val:.2f} {unit} | **{kv_val:.2f} {unit}** | "
+                f"**{speedup:.1f}× faster** |"
+            )
+        for label, key, fmt in [
+            ("Overall MAP@7", "map7", ".4f"),
+            ("Top-7 Hit Rate", "hit_rate7", ".1f"),
+        ]:
+            van_val = vanilla[key]
+            kv_val = kv[key]
+            suffix = "%" if key == "hit_rate7" else ""
+            delta = abs(van_val - kv_val)
+            md.append(
+                f"| **{label}** | {van_val:{fmt}}{suffix} | {kv_val:{fmt}}{suffix} | "
+                f"**Δ {delta:{fmt}}{suffix}** |"
+            )
+        md.append(
+            "| **Logit Equivalence** | Baseline | $\\Delta < 10^{-5}$ | "
+            "Verified by `tests/test_kv_cache.py` |"
+        )
+        md.append("\n")
+    else:
+        missing = []
+        if not kv:
+            missing.append("KV-Cached TabDPT")
+        if not vanilla:
+            missing.append("Vanilla TabDPT")
+        md.append(
+            "_Skipped: this comparison requires both TabDPT variants to run in the same "
+            f"benchmark. Missing: {', '.join(missing)}._\n"
+        )
+
+    if skipped:
+        md.append("> **Not evaluated in this run**:")
+        for r in skipped:
+            md.append(f"> - **{r['model_name']}**: {r.get('reason', 'unavailable')}")
+        md.append("")
 
     # Table 3: Collapsible Granular Metrics Breakdown
     md.append("<details>")
@@ -177,10 +235,8 @@ def format_readme_tables(results: list[dict]) -> str:
     md.append(
         "| Model | Warm MAP@7 | Cold MAP@7 | Overall MAP@7 | Warm MAP@4 | Cold MAP@4 | Overall MAP@4 | NDCG@4 | NDCG@5 | NDCG@7 | MRR |"
     )
-    md.append(
-        "|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|"
-    )
-    for r in results:
+    md.append("|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|")
+    for r in ok:
         md.append(
             f"| **{r['model_name']}** | "
             f"{r['warm_map7']:.4f} | {r['cold_map7']:.4f} | {r['map7']:.4f} | "
@@ -193,10 +249,8 @@ def format_readme_tables(results: list[dict]) -> str:
     md.append(
         "| Model | Recall@3 | Hit Rate@3 | Recall@7 | Hit Rate@7 | Catalog Gini | JS Distance | ECE (Calib) | Active Alerts % | Silent Alerts % |"
     )
-    md.append(
-        "|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|"
-    )
-    for r in results:
+    md.append("|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|")
+    for r in ok:
         md.append(
             f"| **{r['model_name']}** | "
             f"{r['recall3']:.4f} | {r['hit_rate3']:.1f}% | "
@@ -212,10 +266,8 @@ def format_readme_tables(results: list[dict]) -> str:
     md.append(
         "| Model | Active Buyers Top-1 | Non-Buyers (Hold) Acc | Overall Top-1 Acc | Mean Latency | Latency p50 | Latency p95 | Latency p99 |"
     )
-    md.append(
-        "|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|"
-    )
-    for r in results:
+    md.append("|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|")
+    for r in ok:
         md.append(
             f"| **{r['model_name']}** | "
             f"{r['buyer_top1_acc']:.1f}% | {r['non_buyer_acc']:.1f}% | {r['overall_top1_acc']:.1f}% | "
@@ -314,15 +366,24 @@ def main():
         try:
             setup_mlflow()
             for r in results:
+                if r.get("status") != "ok":
+                    print(
+                        f"      - Skipping MLflow logging for {r['model_name']} (unavailable)"
+                    )
+                    continue
                 run_id = log_model_run_to_mlflow(r)
                 r["mlflow_run_id"] = run_id
                 print(f"      - Logged {r['model_name']} (Run ID: {run_id})")
 
             versions = register_benchmark_models(results)
             if "champion" in versions:
-                print(f"      [Model Registry] Registered Champion (TabDPT) Version {versions['champion']}!")
+                print(
+                    f"      [Model Registry] Registered Champion (TabDPT) Version {versions['champion']}!"
+                )
             if "challenger" in versions:
-                print(f"      [Model Registry] Registered Challenger (LightGBM) Version {versions['challenger']}!")
+                print(
+                    f"      [Model Registry] Registered Challenger (LightGBM) Version {versions['challenger']}!"
+                )
         except Exception as e:  # noqa: BLE001
             print(f"      [Warning] MLflow logging encountered an error: {e}")
 

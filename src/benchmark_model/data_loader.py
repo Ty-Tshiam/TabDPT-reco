@@ -60,11 +60,11 @@ def get_normalization_stats() -> tuple[float, float]:
 
 def load_context_data() -> tuple[np.ndarray, np.ndarray]:
     """
-    Load stratified context and target tensors (91,313 rows).
+    Load the production context and target tensors (73,968 rows).
 
     Returns:
-        X: NumPy array of shape (91313, 128), float32.
-        y: NumPy array of shape (91313,), int64.
+        X: NumPy array of shape (73968, 128), float32.
+        y: NumPy array of shape (73968,), int64.
     """
     if not CONTEXT_TENSOR_PATH.exists() or not Y_TENSOR_PATH.exists():
         raise FileNotFoundError(

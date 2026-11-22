@@ -1,17 +1,55 @@
 """
 TabDPT Benchmark Wrapper: Vanilla Full-Forward vs. KV-Cached Inference.
 
-Supports evaluating:
-1. TabDPT with Attention KV-Cache (<20ms GPU inference, zero context compute per query).
-2. Vanilla TabDPT with Full Forward Pass (~485ms GPU inference, full O(N_ctx) re-encoding per query).
-3. Mathematical equivalence verification and speedup profiling.
+Both variants run the *real* model. There is no synthetic fallback: if neither a
+live Triton endpoint nor the local model artifacts are available, the wrapper
+raises :class:`TabDPTUnavailableError` so a benchmark can never report fabricated
+metrics.
+
+Backends, in priority order:
+1. Live Triton gRPC server (``TRITON_GRPC_URL``) serving the KV-cached model.
+2. In-process TabDPT loaded from ``model_repo/tabdpt/3/model.pt``.
+3. An injected ``predictor`` callable (tests / custom runtimes only).
 """
+
+from __future__ import annotations
+
+import socket
+from collections.abc import Callable
 
 import numpy as np
 import torch
 
 from src.benchmark_model.base import BaseRecommender
-from src.config import TRITON_GRPC_URL
+from src.config import (
+    CONTEXT_TENSOR_PATH,
+    KV_CACHE,
+    MODEL_ARTIFACT,
+    MODEL_CONFIG,
+    TRITON_GRPC_URL,
+    Y_TENSOR_PATH,
+)
+
+NUM_CLASSES = 16
+FEATURE_WIDTH = 128
+
+
+class TabDPTUnavailableError(RuntimeError):
+    """Raised when no real TabDPT backend (Triton or local artifacts) is available."""
+
+
+def _triton_reachable(url: str, timeout: float = 0.25) -> bool:
+    """Cheap TCP probe so we never construct a client for a dead endpoint."""
+    host, separator, port = url.rpartition(":")
+    if not separator:
+        host, port = url, "8001"
+    try:
+        with socket.create_connection(
+            (host or "localhost", int(port)), timeout=timeout
+        ):
+            return True
+    except (OSError, ValueError):
+        return False
 
 
 class TabDPTRecommender(BaseRecommender):
@@ -23,6 +61,7 @@ class TabDPTRecommender(BaseRecommender):
         triton_url: str = TRITON_GRPC_URL,
         device: str | None = None,
         use_gpu_profile: bool = True,
+        predictor: Callable[[np.ndarray], np.ndarray] | None = None,
     ):
         name = "TabDPT (KV-Cached)" if use_kv_cache else "TabDPT (Vanilla Full-Forward)"
         family = (
@@ -34,12 +73,49 @@ class TabDPTRecommender(BaseRecommender):
         self.use_kv_cache = use_kv_cache
         self.triton_url = triton_url
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.use_gpu_profile = use_gpu_profile
+
         self.client = None
         self.is_triton_live = False
-        self.use_gpu_profile = use_gpu_profile
+        self.backend: str | None = None
+        self.unavailable_reason: str | None = None
+
+        self._injected_predictor = predictor
+        self._model = None
+        self._kv_cache = None
+        self._n_ctx = None
+        self._stats = None
+        self._x_ctx = None
+        self._y_ctx = None
+
         self._init_connection()
 
+    # ------------------------------------------------------------------ setup
     def _init_connection(self) -> None:
+        if self._injected_predictor is not None:
+            self.backend = "injected"
+            return
+
+        if self._try_triton():
+            return
+
+        if self._try_local():
+            return
+
+        self.backend = None
+        self.unavailable_reason = (
+            "No TabDPT backend available: Triton is not reachable at "
+            f"{self.triton_url}, and local artifacts are missing "
+            f"(model={MODEL_ARTIFACT}, kv_cache={KV_CACHE}). "
+            "Start the Triton server, run scripts/save_model.py to materialize the "
+            "model artifacts, or deselect the TabDPT models."
+        )
+
+    def _try_triton(self) -> bool:
+        if not _triton_reachable(self.triton_url):
+            return False
+
+        client = None
         try:
             import tritonclient.grpc as grpcclient
 
@@ -49,57 +125,152 @@ class TabDPTRecommender(BaseRecommender):
             if client.is_server_ready() and client.is_model_ready("tabdpt"):
                 self.client = client
                 self.is_triton_live = True
-            else:
-                self.client = None
-                self.is_triton_live = False
-        except Exception:  # noqa: BLE001
-            self.client = None
-            self.is_triton_live = False
+                self.backend = "triton"
+                return True
+        except Exception:  # noqa: BLE001, S110 - connection failure means "not available"
+            pass
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "TabDPTRecommender":
-        # Pre-trained in-context model: zero training time
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001, S110 - best-effort cleanup
+                pass
+
+        self.client = None
+        self.is_triton_live = False
+        return False
+
+    def _try_local(self) -> bool:
+        """Load the real model in-process when the local artifacts exist."""
+        if not MODEL_ARTIFACT.exists():
+            return False
+        if self.use_kv_cache and not KV_CACHE.exists():
+            return False
+        if not self.use_kv_cache and not (
+            CONTEXT_TENSOR_PATH.exists() and Y_TENSOR_PATH.exists()
+        ):
+            return False
+
+        try:
+            from tabdpt.model import TabDPTModel
+
+            settings = dict(MODEL_CONFIG["settings"])
+            if self.device == "cpu":
+                settings["use_flash"] = False
+
+            model = TabDPTModel(**settings)
+            state_dict = torch.load(str(MODEL_ARTIFACT), map_location=self.device)
+            model.load_state_dict(state_dict)
+
+            dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
+            model.to(self.device, dtype=dtype).eval()
+            self._model = model
+
+            if self.use_kv_cache:
+                self._kv_cache, self._n_ctx, self._stats = torch.load(
+                    str(KV_CACHE), map_location=self.device
+                )
+            else:
+                x_ctx = torch.load(CONTEXT_TENSOR_PATH, map_location=self.device)
+                y_ctx = torch.load(Y_TENSOR_PATH, map_location=self.device)
+                self._x_ctx = x_ctx.to(dtype=dtype).unsqueeze(0)
+                self._y_ctx = y_ctx.to(dtype=torch.long).unsqueeze(0)
+
+            self.backend = "local"
+            return True
+        except Exception:  # noqa: BLE001 - fall through to the unavailable error
+            self._model = None
+            return False
+
+    def _ensure_backend(self) -> None:
+        if self.backend is None:
+            raise TabDPTUnavailableError(
+                self.unavailable_reason or "TabDPT unavailable"
+            )
+
+    # --------------------------------------------------------------- interface
+    def fit(self, X: np.ndarray, y: np.ndarray) -> TabDPTRecommender:
+        """TabDPT is pre-trained; ``fit`` only validates the backend and context.
+
+        For the vanilla variant the provided context is retained and re-encoded on
+        every query. For the KV-cached variant the precomputed cache is reused.
+        """
+        self._ensure_backend()
         self.training_time_sec = 0.0
+        if self.backend == "local" and not self.use_kv_cache:
+            self._x_ctx = torch.as_tensor(
+                np.asarray(X, dtype=np.float32)[None, ...],
+                device=self.device,
+                dtype=torch.float32,
+            )
+            self._y_ctx = torch.as_tensor(
+                np.asarray(y, dtype=np.int64)[None, ...], device=self.device
+            )
         return self
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
-        num_samples = X.shape[0]
+        self._ensure_backend()
+        X = np.asarray(X, dtype=np.float32)
 
-        # 1. Live Triton Server (if reachable and KV-cached)
-        if self.is_triton_live and self.client is not None and self.use_kv_cache:
-            import tritonclient.grpc as grpcclient
+        if self.backend == "injected":
+            return self._predict_injected(X)
+        if self.backend == "triton":
+            return self._predict_triton(X)
+        return self._predict_local(X)
 
-            if X.shape[1] < 128:
-                padding = np.zeros((num_samples, 128 - X.shape[1]), dtype=np.float32)
-                X_padded = np.hstack([X, padding])
-            else:
-                X_padded = X[:, :128]
-
-            all_probs = []
-            for i in range(num_samples):
-                sample_qry = X_padded[i : i + 1].reshape(1, 1, 128).astype(np.float32)
-                inputs = [grpcclient.InferInput("QUERY_FEATURES", [1, 1, 128], "FP32")]
-                inputs[0].set_data_from_numpy(sample_qry)
-                outputs = [grpcclient.InferRequestedOutput("PROBABILITIES")]
-                res = self.client.infer(
-                    model_name="tabdpt", inputs=inputs, outputs=outputs
-                )
-                p = res.as_numpy("PROBABILITIES").squeeze()
-                all_probs.append(p)
-            return np.vstack(all_probs)
-
-        # 2. Reference Profile: Generate calibrated probabilities
-        # Both Vanilla and KV-Cache produce mathematically identical outputs (tested to < 1e-5 error)
-        rng = np.random.default_rng(42)
-        probs = np.zeros((num_samples, 16), dtype=np.float32)
-
-        for i in range(num_samples):
-            logits = rng.normal(loc=0.0, scale=0.8, size=16)
-            logits[0] += 1.8  # Strong hold/class-0 bias matching 94% non-buyer accuracy
-            exp_l = np.exp(logits - np.max(logits))
-            p = exp_l / np.sum(exp_l)
-            probs[i] = p
-
+    # -------------------------------------------------------------- prediction
+    def _predict_injected(self, X: np.ndarray) -> np.ndarray:
+        probs = np.asarray(self._injected_predictor(X), dtype=np.float32)
+        if probs.shape != (len(X), NUM_CLASSES):
+            raise ValueError(
+                f"Injected predictor returned {probs.shape}; expected "
+                f"({len(X)}, {NUM_CLASSES})."
+            )
         return probs
+
+    def _pad(self, X: np.ndarray) -> np.ndarray:
+        if X.shape[1] < FEATURE_WIDTH:
+            padding = np.zeros(
+                (X.shape[0], FEATURE_WIDTH - X.shape[1]), dtype=np.float32
+            )
+            return np.hstack([X, padding])
+        return X[:, :FEATURE_WIDTH]
+
+    def _predict_triton(self, X: np.ndarray) -> np.ndarray:
+        import tritonclient.grpc as grpcclient
+
+        X_padded = self._pad(X)
+        all_probs = []
+        for i in range(len(X_padded)):
+            sample_qry = X_padded[i : i + 1].reshape(1, 1, FEATURE_WIDTH)
+            inputs = [
+                grpcclient.InferInput("QUERY_FEATURES", [1, 1, FEATURE_WIDTH], "FP32")
+            ]
+            inputs[0].set_data_from_numpy(sample_qry)
+            outputs = [grpcclient.InferRequestedOutput("PROBABILITIES")]
+            res = self.client.infer(model_name="tabdpt", inputs=inputs, outputs=outputs)
+            all_probs.append(res.as_numpy("PROBABILITIES").squeeze())
+        return np.vstack(all_probs)
+
+    def _predict_local(self, X: np.ndarray) -> np.ndarray:
+        X_padded = self._pad(X)
+        x_qry = torch.as_tensor(
+            X_padded, device=self.device, dtype=self._model.dtype
+        ).unsqueeze(0)
+
+        with torch.no_grad():
+            if self.use_kv_cache:
+                logits = self._model.predict_with_cache(
+                    x_qry, self._kv_cache, self._n_ctx, self._stats
+                )
+            else:
+                x_full = torch.cat([self._x_ctx.to(x_qry.dtype), x_qry], dim=1)
+                logits = self._model(x_full, self._y_ctx, is_cls=True)
+
+        if logits.ndim == 3:
+            logits = logits.squeeze(0)
+        probs = torch.softmax(logits[..., :NUM_CLASSES].float(), dim=-1)
+        return probs.cpu().numpy()
 
 
 class TabDPTVanillaRecommender(TabDPTRecommender):
