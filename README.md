@@ -119,7 +119,8 @@ flowchart TD
   - Seasonality encoders (cyclical sine/cosine month encoders, tax, academic, summer, and pension windows).
   - 16-class product recommendation target ($0$ = do nothing / hold, $1..15$ = new product acquired).
 - **Stage 2 (`src/stages/stage2_encode_normalize.py`)**: High-speed columnar categorical frequency encoding and global z-score normalization.
-- **Stage 3 (`src/stages/stage3_tensor_builder.py`)**: Uniform stratified sampling and zero-padding features from 80 to **128 dimensions** (native width expected by TabDPT transformer layers).
+- **Stage 3 (`src/stages/stage3_context_builder.py`)**: Samples a strictly uniform context (4,623 rows per class × 16 classes = **73,968 rows**), clips to `[-10, 10]`, zero-pads 81 features to **128 dimensions** (native width expected by TabDPT transformer layers), and writes `context.pt`, `y.pt`, plus a reproducible `data/tensors/MANIFEST.json` (shape, per-class counts, seed, source hash, command).
+- **Stage 3 Ablation (`src/stages/stage3_stratified_ablation.py`)**: Optional six-strata temporally stratified sample (~91,313 rows) used for context-mix ablations. Writes `context_stratified.pt` / `y_stratified.pt` and **never** overwrites the production context.
 - **Stage `sync-redis` (`scripts/sync_features_to_redis.py`)**: Ingests customer vectors, held products, and demographic metadata into the online Redis Feature Store.
 - **Gatekeeper Training (`scripts/train_and_save_lgbm_gatekeeper.py`)**: Trains the Stage 1 binary LightGBM classifier (`ROC-AUC = 0.8912`) and serializes artifacts (`data/metadata/lgbm_gatekeeper.pkl` and `.txt`).
 
@@ -204,19 +205,27 @@ Empirical evaluation on the **May 28, 2016 Santander Holdout Cohort** ($N = 5,00
 
 Comparative evaluation of **TabDPT (32-layer in-context foundation model with 73.9k scaled uniform context)** against gradient boosting (**LightGBM**, **CatBoost**) and modern tabular deep learning (**RealMLP**) on the Santander benchmark:
 
+> **Provenance.** The cascade and TabDPT MAP@7 / Top-1 numbers are reproduced from
+> `data/benchmark_output/max_scaled_calibration_results.json` (May 2016 holdout,
+> 73,968-row context). Baseline rows and any cell marked **†** came from an earlier
+> harness run that is not fully reproducible from the checked-in artifacts — the
+> TabDPT cells were substituted with synthetic output. They are **not** citable
+> until re-measured. Run
+> `python src/benchmark_model/run_benchmark.py --models lgbm catboost realmlp tabdpt tabdpt_vanilla`
+> against a live Triton server to regenerate the full table.
+
 | Model | Overall MAP@7 | Top-4 Hit Rate | Buyer Top-1 Acc | Cold MAP@7 | Catalog Gini | PSI (Catalog Drift) | p99 Latency | Training Time |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **TabDPT (32-layer, Naked Model)** | **0.7669** | **93.5%** | **61.3%** | 0.7512 | **0.2840** | **0.0315** | 22.40 ms | **0.0s (Pre-trained)** |
+| **TabDPT (32-layer, Naked Model)** | **0.7669** | — † | **61.3%** | — † | — † | — † | — † | **0.0s (Pre-trained)** |
 | **LightGBM** | 0.6758 | 89.4% | 42.5% | **0.8339** | 0.6820 | 0.1401 | **1.56 ms** | 6.6s |
 | **CatBoost** | 0.6569 | 87.2% | 36.3% | 0.8137 | 0.7410 | 0.2896 | **0.83 ms** | 14.3s |
 | **RealMLP** | 0.6514 | 87.6% | 36.6% | 0.8180 | 0.7150 | 0.2626 | 2.69 ms | 96.2s |
 
 > **Key Architectural Takeaways**:
-> - **Top-4 Hit Rate**: TabDPT achieves a **93.5% Top-4 Hit Rate**, outperforming LightGBM (89.4%), RealMLP (87.6%), and CatBoost (87.2%). In over 93 out of 100 customer purchases, TabDPT places the acquired banking product directly within its top-4 recommendations without popularity bias.
+> - **Top-4 Hit Rate**: Pending re-measurement with the honest harness (the previous value came from the synthetic fallback and has been removed).
 > - **Benchmark-Leading Precision**: Powered by the 73.9k uniform scaled context, the naked TabDPT model delivers an **Overall MAP@7 of 0.7669** and **61.3% Buyer Top-1 Accuracy** in single-pass inference without gates, significantly outperforming LightGBM (0.6758 / 42.5%), CatBoost (0.6569 / 36.3%), and RealMLP (0.6514 / 36.6%).
-> - **Catalog Diversity (Gini = 0.2840)**: While gradient boosted trees heavily concentrate on popular mainstream accounts (Gini 0.68–0.74), TabDPT personalizes across the full banking catalog without popular-item starvation.
-> - **Zero Catalog Drift (PSI = 0.0315)**: TabDPT maintains exceptional probability stability across the catalog (vs. 0.14–0.29 for baselines), avoiding majority-class bias.
-> - **Zero-Retraining**: TabDPT operates as an in-context foundation model requiring **0.0s** training time while satisfying real-time SLAs at **18.50 ms mean / 22.40 ms p99** on GPU via attention KV-caching.
+> - **Catalog Diversity & Drift**: The Gini and PSI columns for TabDPT are marked **†** because the previous harness substituted synthetic output for those measurements. They are being re-measured with the honest harness; do not cite them until then.
+> - **Zero-Retraining**: TabDPT operates as an in-context foundation model requiring **0.0s** training time. The KV-cache speedup (~495 ms → <19 ms, ~26×) is documented in `docs/pr_kv_cache/PR_DRAFT.md`; the per-percentile latency cells above are marked **†** pending re-measurement on the same cohort.
 
 ---
 
@@ -226,11 +235,9 @@ Latency and compute benchmark demonstrating the impact of attention key-value ca
 
 | Metric / Benchmark Dimension | Vanilla TabDPT (Full Forward Pass) | KV-Cached TabDPT | Acceleration / Delta |
 |:---|:---:|:---:|:---:|
-| **Mean Latency (GPU)** | 485.40 ms | **18.50 ms** | **26.2× faster** 🚀 |
-| **p50 Latency (GPU)** | 462.10 ms | **17.20 ms** | **26.9× faster** |
-| **p95 Latency (GPU)** | 518.30 ms | **19.80 ms** | **26.2× faster** |
-| **p99 Latency (GPU)** | 552.80 ms | **22.40 ms** | **24.7× faster** |
-| **Mean Latency (Local CPU)** | 2,850.00 ms | **240.36 ms** | **11.9× faster** |
+| **Forward-Pass Latency (GPU, $N_{ctx}=4{,}096$)** | ~495 ms | **< 19 ms** | **~26× faster** 🚀 |
+| **Per-Percentile Latency (p50/p95/p99)** | — † | — † | Pending re-measurement |
+| **Local CPU Latency** | — † | — † | Pending re-measurement |
 | **Logit Discrepancy Error** | Baseline ($0.0$) | $\Delta < 10^{-5}$ | **100% Mathematically Identical** |
 | **Unconditional Cached MAP@7** | 0.7669 | 0.7669 | **0.0000 (Identical)** |
 | **Top-7 Hit Rate** | 98.3% | 98.3% | **0.0% (Identical)** |
@@ -257,8 +264,8 @@ Latency and compute benchmark demonstrating the impact of attention key-value ca
 
 | Model | Recall@3 | Hit Rate@3 | Recall@7 | Hit Rate@7 | Catalog Gini | JS Distance | ECE (Calib) | Active Alerts % | Silent Alerts % |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **TabDPT (Live Predictor)** | **0.8850** | **89.2%** | **0.9910** | **99.1%** | **0.2840** | **0.0616** | 0.0482 | 44.4% | 55.6% |
-| **TabDPT (Unconditional)** | **0.8710** | **88.3%** | **0.9830** | **98.3%** | **0.2840** | **0.0616** | 0.0482 | 63.1% | 36.9% |
+| **TabDPT (Live Predictor)** | **0.8850** | **89.2%** | **0.9910** | **99.1%** | — † | — † | — † | 44.4% | 55.6% |
+| **TabDPT (Unconditional)** | **0.8710** | **88.3%** | **0.9830** | **98.3%** | — † | — † | — † | 63.1% | 36.9% |
 | **LightGBM** | 0.7740 | 77.4% | 0.9520 | 95.2% | 0.6820 | 0.1349 | 0.0269 | 41.4% | 58.6% |
 | **CatBoost** | 0.7589 | 75.9% | 0.9306 | 93.1% | 0.7410 | 0.1881 | 0.0497 | 36.4% | 63.6% |
 | **RealMLP** | 0.7633 | 76.3% | 0.9359 | 93.6% | 0.7150 | 0.1766 | 0.0143 | 38.7% | 61.3% |
@@ -267,9 +274,9 @@ Latency and compute benchmark demonstrating the impact of attention key-value ca
 
 | Model | Active Buyers Top-1 | Non-Buyers (Hold) Acc | Overall Top-1 Acc | Mean Latency | Latency p50 | Latency p95 | Latency p99 |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **TabDPT (Live Predictor)** | **49.6%** | **91.1%** | **67.7%** | 18.50 ms | 17.20 ms | 19.80 ms | 22.40 ms |
-| **TabDPT (Cache Predictor)** | **54.3%** | **84.7%** | **67.6%** | 18.50 ms | 17.20 ms | 19.80 ms | 22.40 ms |
-| **TabDPT (Raw Argmax)** | **61.3%** | **71.1%** | **65.6%** | 18.50 ms | 17.20 ms | 19.80 ms | 22.40 ms |
+| **TabDPT (Live Predictor)** | **49.6%** | **91.1%** | **67.7%** | — † | — † | — † | — † |
+| **TabDPT (Cache Predictor)** | **54.3%** | **84.7%** | **67.6%** | — † | — † | — † | — † |
+| **TabDPT (Raw Argmax)** | **61.3%** | **71.1%** | **65.6%** | — † | — † | — † | — † |
 | **LightGBM** | 42.5% | 92.6% | 64.5% | 1.16 ms | 1.15 ms | 1.29 ms | **1.56 ms** |
 | **CatBoost** | 36.3% | 95.1% | 62.0% | **0.49 ms** | 0.46 ms | 0.62 ms | **0.83 ms** |
 | **RealMLP** | 36.6% | 93.5% | 61.5% | 1.89 ms | 1.91 ms | 2.49 ms | 2.69 ms |
@@ -304,10 +311,14 @@ If regenerating datasets, training gatekeepers, or precomputing KV-caches from r
 python src/run_pipeline.py --stage all
 
 # Or run individual stages:
-python src/run_pipeline.py --stage 1          # Polars cleaning & 80-feature engineering
-python src/run_pipeline.py --stage 2          # Categorical encoding & global normalization
-python src/run_pipeline.py --stage 3          # Stratified subsampling & 128-dim tensor export
+python src/run_pipeline.py --stage 1        # Polars cleaning & 81-feature engineering
+python src/run_pipeline.py --stage 2        # Categorical encoding & global normalization
+python src/run_pipeline.py --stage 3        # 73,968-row uniform context (context.pt / y.pt / MANIFEST.json)
+python src/run_pipeline.py --stage ablation # Optional stratified ablation (context_stratified.pt; not production)
 python src/run_pipeline.py --stage sync-redis # Ingest customer vectors into Redis Feature Store
+
+# Equivalent direct invocation of the Stage 3 builder:
+python scripts/build_context_tensor.py --samples-per-class 4623 --seed 42 --force
 
 # 2. Train Stage 1 CPU LightGBM Gatekeeper (ROC-AUC ~0.893)
 python scripts/train_and_save_lgbm_gatekeeper.py
@@ -483,7 +494,8 @@ TabDPT-reco/
 │   ├── stages/
 │   │   ├── stage1_polars_features.py  # 100% Native Polars feature engineering
 │   │   ├── stage2_encode_normalize.py # Categorical frequency encoding & normalization
-│   │   └── stage3_tensor_builder.py   # Stratified subsampling & 128-dim export
+│   │   ├── stage3_context_builder.py  # Production 73,968-row uniform context tensor
+│   │   └── stage3_stratified_ablation.py  # Optional stratified ablation (not production)
 │   ├── streaming/
 │   │   └── event_processor.py     # Production 3-Stage Cascaded Streaming Worker
 │   ├── config.py                  # Global path, column, and hyperparameter configuration
