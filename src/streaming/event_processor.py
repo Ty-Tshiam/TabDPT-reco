@@ -264,11 +264,26 @@ class TabDPTEngine:
 # ==============================================================================
 # End-to-End Streaming Execution Cascade (Implement.md Specification)
 # ==============================================================================
+_ENGINE_SINGLETON: TabDPTEngine | None = None
+
+
+def get_tabdp_engine(prefer_triton: bool = True) -> TabDPTEngine:
+    """Return the process-wide TabDPT engine, creating it on first use.
+
+    Ownership lives here rather than in callers (worker, frontend, scripts) so
+    there is exactly one model instance per process.
+    """
+    global _ENGINE_SINGLETON
+    if _ENGINE_SINGLETON is None:
+        _ENGINE_SINGLETON = TabDPTEngine(prefer_triton=prefer_triton)
+    return _ENGINE_SINGLETON
+
+
 def process_customer_event(
     features_native: np.ndarray,
     action: str,
     lgbm_model: Any,
-    tabdpt_model: Any,
+    tabdpt_model: Any | None = None,
     held_products: list[str] | None = None,
 ) -> dict[str, Any]:
     """
@@ -287,6 +302,7 @@ def process_customer_event(
         - gpu_skipped: bool (True if Stage 1 intercepted on CPU)
         - p_buy: float (Stage 1 purchase propensity)
         - odds_ratio: float (Stage 2 Gate 1C odds ratio vs Class 0)
+        - probs_16d: list[float] | None (Stage 2 softmax; None when the GPU was skipped)
         - regime: str ("stage1_cpu_hold", "stage2_gate1c_hold", "candidate_a_silent_cache", "candidate_c_live_push")
     """
     # -------------------------------------------------------------------------
@@ -303,12 +319,15 @@ def process_customer_event(
             "gpu_skipped": True,
             "p_buy": p_buy,
             "odds_ratio": 0.0,
+            "probs_16d": None,
             "regime": "stage1_cpu_hold",
         }
 
     # -------------------------------------------------------------------------
     # STAGE 2: GPU TabDPT (73,968 Scaled Context) + Odds-Ratio Calibration (ORC) Gate
     # -------------------------------------------------------------------------
+    if tabdpt_model is None:
+        tabdpt_model = get_tabdp_engine()
     features_128d = pad_and_clip_features(features_native)
     probs_16d = tabdpt_model.predict_proba(features_128d)[0]  # Shape: (16,)
 
@@ -345,6 +364,7 @@ def process_customer_event(
             "gpu_skipped": False,
             "p_buy": p_buy,
             "odds_ratio": odds_ratio,
+            "probs_16d": probs_16d.tolist(),
             "regime": "stage2_gate1c_hold",
         }
 
@@ -367,6 +387,7 @@ def process_customer_event(
         "gpu_skipped": False,
         "p_buy": p_buy,
         "odds_ratio": odds_ratio,
+        "probs_16d": probs_16d.tolist(),
         "regime": "candidate_c_live_push"
         if is_live_alert
         else "candidate_a_silent_cache",

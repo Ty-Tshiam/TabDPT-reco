@@ -113,3 +113,40 @@ def test_publish_reco_tracks_silent_and_active_events():
     assert cust_to_active["1001"] == "true"
     assert cust_to_active["1002"] == "false"
     assert cust_to_active["1003"] == "false"
+
+
+def test_cascade_returns_stage2_probabilities_once():
+    """Stage 2 must run once and hand its probabilities back to the caller."""
+    import numpy as np
+
+    from src.streaming.event_processor import process_customer_event
+
+    class FakeGatekeeper:
+        def predict_proba(self, _x):
+            return np.array([[0.1, 0.9]])
+
+    class FakeTabDPT:
+        def __init__(self):
+            self.calls = 0
+
+        def predict_proba(self, _x):
+            self.calls += 1
+            probs = np.zeros((1, 16), dtype=np.float32)
+            probs[0, 0] = 0.2
+            probs[0, 1] = 0.1
+            probs[0, 2] = 0.7
+            return probs
+
+    model = FakeTabDPT()
+    result = process_customer_event(
+        features_native=np.zeros((1, 1, 81), dtype=np.float32),
+        action="salary_deposit",
+        lgbm_model=FakeGatekeeper(),
+        tabdpt_model=model,
+        held_products=[],
+    )
+
+    assert model.calls == 1
+    assert result["probs_16d"] is not None
+    assert len(result["probs_16d"]) == 16
+    assert abs(sum(result["probs_16d"]) - 1.0) < 1e-4

@@ -1003,16 +1003,17 @@ def get_redis():
 
 
 @st.cache_resource(show_spinner=False)
-def get_serving_pipeline():
+def get_gatekeeper():
     """
-    Initializes and caches the Stage 1 CPU LightGBM gatekeeper and
-    Stage 2 GPU TabDPT Engine with precomputed KV-cache.
-    """
-    from src.streaming.event_processor import TabDPTEngine, load_lgbm_gatekeeper
+    Initializes and caches the Stage 1 CPU LightGBM gatekeeper.
 
-    lgbm = load_lgbm_gatekeeper()
-    tabdpt = TabDPTEngine(prefer_triton=True)
-    return lgbm, tabdpt
+    Stage 2 (TabDPT) is owned by the cascade module: callers pass
+    ``tabdpt_model=None`` and the shared engine is created on first use, so the
+    frontend never instantiates a model of its own.
+    """
+    from src.streaming.event_processor import load_lgbm_gatekeeper
+
+    return load_lgbm_gatekeeper()
 
 
 def check_triton_status():
@@ -1081,7 +1082,7 @@ def run_customer_model_inference(
     )
 
     t_start = time.time()
-    lgbm_model, tabdpt_engine = get_serving_pipeline()
+    lgbm_model = get_gatekeeper()
     x_qry, held = get_cached_customer_features(customer_id)
     feat_time_ms = (time.time() - t_start) * 1000
 
@@ -1093,17 +1094,16 @@ def run_customer_model_inference(
         features_native=x_qry,
         action=action,
         lgbm_model=lgbm_model,
-        tabdpt_model=tabdpt_engine,
         held_products=all_held,
     )
     cascade_time_ms = (time.time() - t_cascade_start) * 1000
 
-    # Extract or compute probability vector for visualization
-    prob_dict = {}
-    try:
-        p16 = tabdpt_engine.predict_proba(x_qry)[0]
-        prob_dict = {INDEX_TO_TARGET[i]: float(p16[i]) for i in range(16)}
-    except Exception:  # noqa: BLE001 - fall back to the cascade's probabilities
+    # Reuse the Stage 2 probabilities from the cascade. No second TabDPT call:
+    # the GPU is invoked exactly once per event (or not at all on a CPU hold).
+    probs = res.get("probs_16d")
+    if probs:
+        prob_dict = {INDEX_TO_TARGET[i]: float(probs[i]) for i in range(16)}
+    else:
         prob_dict = {"do_nothing": 1.0 - float(res.get("p_buy", 0.0))}
         if res.get("predicted_product") != "do_nothing":
             prob_dict[res.get("predicted_product")] = float(res.get("p_buy", 0.1))
@@ -1140,7 +1140,10 @@ def execute_pipeline_for_event(customer_id: str, action: str):
     claimed = tuple(
         sorted(st.session_state.get("claimed_products", {}).get(str(customer_id), []))
     )
-    infer_data = run_customer_model_inference(customer_id, claimed, action=action)
+    try:
+        infer_data = run_customer_model_inference(customer_id, claimed, action=action)
+    except Exception as exc:  # noqa: BLE001 - surface model/backend errors in the UI
+        return None, f"{exc.__class__.__name__}: {exc}"
 
     gateway_latency = (time.time() - start_time) * 1000
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
