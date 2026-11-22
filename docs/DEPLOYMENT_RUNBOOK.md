@@ -59,7 +59,7 @@ Alternatively, pass them directly via command line:
 ### What the Script Automates:
 1. **Tests SSH connectivity** and verifies GPU detection via `nvidia-smi`.
 2. **Synchronizes project files** (source code, metadata JSONs, model configs, test scripts).
-3. **Uploads core context tensors** (`context.pt` = 23 MB, `y.pt` = 715 KB).
+3. **Uploads core context tensors** (`context.pt` = 18.9 MB, `y.pt` = 580 KB).
 4. **Bootstraps Python dependencies** (`huggingface_hub`, `safetensors`, `scipy`, `scikit-learn`, `omegaconf`, `tritonclient[grpc]`, `tmux`).
 5. **Generates artifacts on the server NVMe** via `save_model.py`: downloads `Layer6/TabDPT` weights and pre-encodes the 5.6 GB KV-cache in ~15 seconds on the GPU.
 6. **Launches the persistent gRPC server** in a detached `tmux` session on port `8001`.

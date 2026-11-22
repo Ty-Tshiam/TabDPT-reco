@@ -1,17 +1,29 @@
 """
-Stage 3: Stratified Subsampling & PyTorch TabDPT Tensor Export.
+Stage 3 (Ablation): Stratified Subsampling & PyTorch TabDPT Tensor Export.
 
-This module takes the normalized dataset from Stage 2 and builds the training
-and context tensors tailored for TabDPT:
-1. Applies temporal-stratified sampling (100,000 target rows: 70% recent last 6 months, 30% historical):
-   - 60,000 positive product purchases (Classes 1..15, stratified across all 15 products).
-   - 30,000 active non-purchases (Class 0, active customer status).
-   - 10,000 inactive non-purchases (Class 0, dormant customer status).
+WARNING: This is NOT the production context builder. The production context is
+the strictly uniform 16 x 4,623 = 73,968-row tensor produced by
+``scripts/build_context_tensor.py`` (wired as ``run_pipeline.py --stage context``).
+This module is retained for stratified-context ablation experiments and writes
+``context_stratified.pt`` / ``y_stratified.pt`` so it can never silently overwrite
+the production artifacts.
+
+This module takes the normalized dataset from Stage 2 and builds a temporally
+stratified context tensor:
+1. Applies temporal-stratified sampling (up to 100,000 rows: 70% recent last 6
+   months, 30% historical):
+   - Up to 45,000 positive product purchases (Classes 1..15, 3k/class recent).
+   - Up to 15,000 historical purchases (1k/class).
+   - 21,000 recent active non-purchases (Class 0).
+   - 9,000 historical active non-purchases (Class 0).
+   - 7,000 recent inactive non-purchases (Class 0, dormant).
+   - 3,000 historical inactive non-purchases (Class 0, dormant).
+   Groups are capped by availability, so the realized size is ~91,313 rows.
 2. Outlier stabilization: Clips numeric features to range [-10.0, 10.0].
-3. Zero-pads feature dimension from the native 80 features up to 128 columns
+3. Zero-pads feature dimension from the native 81 features up to 128 columns
    (the standard input dimension expected by TabDPT transformer layers).
 4. Casts context matrix to torch.bfloat16 for fast GPU compute and memory efficiency.
-5. Saves context.pt and y.pt to data/tensors/.
+5. Saves context_stratified.pt and y_stratified.pt to data/tensors/.
 """
 
 import os
@@ -21,10 +33,10 @@ import polars as pl
 import torch
 
 from src.config import (
-    CONTEXT_TENSOR_PATH,
+    CONTEXT_STRATIFIED_TENSOR_PATH,
     NON_FEATURE_COLS,
     NORMALIZED_DATASET_PARQUET,
-    Y_TENSOR_PATH,
+    Y_STRATIFIED_TENSOR_PATH,
     ensure_directories_exist,
 )
 
@@ -197,14 +209,17 @@ def build_tensors(sample_df: pl.DataFrame, target_dimension: int = 128) -> tuple
     return context_tensor, y_tensor
 
 
-def run_stage3(input_parquet_path: str | None = None):
+def run_stratified_ablation(input_parquet_path: str | None = None):
     """
-    Executes Stage 3 end-to-end:
+    Executes the stratified Stage 3 ablation end-to-end:
     - Scans normalized dataset from Stage 2.
     - Performs 6-strata sampling.
     - Clips outliers to [-10, 10].
     - Zero-pads to 128 columns and casts to bfloat16.
-    - Saves context.pt and y.pt to data/tensors/.
+    - Saves context_stratified.pt and y_stratified.pt to data/tensors/.
+
+    This deliberately does NOT touch context.pt / y.pt. Use
+    ``scripts/build_context_tensor.py`` for the production context.
     """
     ensure_directories_exist()
     input_path = str(input_parquet_path or NORMALIZED_DATASET_PARQUET)
@@ -214,7 +229,10 @@ def run_stage3(input_parquet_path: str | None = None):
             f"Normalized dataset not found at: {input_path}. Please run Stage 2 first."
         )
 
-    print(f"[Stage 3] Scanning normalized dataset from: {input_path}")
+    print(
+        "[Stage 3 Ablation] WARNING: this is an ablation artifact, not the production context."
+    )
+    print(f"[Stage 3 Ablation] Scanning normalized dataset from: {input_path}")
     df = pl.scan_parquet(input_path)
 
     # Execute Stratified Sampling
@@ -231,15 +249,17 @@ def run_stage3(input_parquet_path: str | None = None):
         f"[Stage 3] Final Target Tensor Shape: {y_tensor.shape}, Dtype: {y_tensor.dtype}"
     )
 
-    # Save to disk
-    print(f"[Stage 3] Saving context tensor to: {CONTEXT_TENSOR_PATH}")
-    torch.save(context_tensor, str(CONTEXT_TENSOR_PATH))
+    # Save to the ablation paths so the production context is never overwritten
+    print(
+        f"[Stage 3 Ablation] Saving context tensor to: {CONTEXT_STRATIFIED_TENSOR_PATH}"
+    )
+    torch.save(context_tensor, str(CONTEXT_STRATIFIED_TENSOR_PATH))
 
-    print(f"[Stage 3] Saving target tensor to: {Y_TENSOR_PATH}")
-    torch.save(y_tensor, str(Y_TENSOR_PATH))
+    print(f"[Stage 3 Ablation] Saving target tensor to: {Y_STRATIFIED_TENSOR_PATH}")
+    torch.save(y_tensor, str(Y_STRATIFIED_TENSOR_PATH))
 
-    print("[Stage 3] Completed successfully!")
+    print("[Stage 3 Ablation] Completed successfully!")
 
 
 if __name__ == "__main__":
-    run_stage3()
+    run_stratified_ablation()
