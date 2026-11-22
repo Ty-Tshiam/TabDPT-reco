@@ -9,7 +9,7 @@ Key Responsibilities:
 2. Apply temporal split: Training (< 2016-05-28) and Test Evaluation (2016-05-28).
 3. Compute and persist province-partitioned median incomes.
 4. Cap high-cardinality categorical variables (<= 100 categories) without future leakage.
-5. Engineer exactly 80 high-signal lag, velocity, bundle, and seasonal features.
+5. Engineer exactly 81 high-signal lag, velocity, bundle, and seasonal features.
 6. Construct 16-class target (0 = do nothing, 1..15 = product additions).
 7. Save Parquet datasets to data/processed/.
 """
@@ -325,7 +325,7 @@ def engineer_tabdpt_features(
     df: pl.DataFrame, explode_multi_targets: bool = True
 ) -> pl.DataFrame:
     """
-    Constructs the 16-class product recommendation target and 80 predictive features.
+    Constructs the 16-class product recommendation target and 81 predictive features.
 
     Features engineered:
     1. Lag 1 holdings: has_{product}_lag1 for all 24 Santander products.

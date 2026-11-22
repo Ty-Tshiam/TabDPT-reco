@@ -1090,7 +1090,7 @@ def run_customer_model_inference(
 
     t_cascade_start = time.time()
     res = process_customer_event(
-        features_80d=x_qry,
+        features_native=x_qry,
         action=action,
         lgbm_model=lgbm_model,
         tabdpt_model=tabdpt_engine,
@@ -2201,7 +2201,7 @@ with tab_arch:
     st.markdown(r"""
     ### ⚙️ Production Engineering Highlights
     1. **100% Native Polars Feature Pipeline**:
-       - Cleans multi-year transactional banking data (~2.4 GB) and engineers 80 features (lag-1/2 holdings, velocity deltas, composite bundles, seasonality) with zero JVM dependency.
+       - Cleans multi-year transactional banking data (~2.4 GB) and engineers 81 features (lag-1/2 holdings, velocity deltas, composite bundles, seasonality) with zero JVM dependency.
     2. **Online Redis Feature Store & Streams**:
        - Compact 512-byte FP32 vectors with sub-0.1ms point lookups (0.080 ms) and durable pub/sub event logs via Redis Streams (`stream:customer_events`).
     3. **Stage 1 CPU LightGBM Gatekeeper (`ROC-AUC = 0.8912`)**:

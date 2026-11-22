@@ -61,13 +61,13 @@ class TestVectorSerialization:
         assert np.allclose(restored, 2.5)
 
     def test_serialize_under_128_pads_with_zeros(self):
-        # Emulate 80 native features needing padding to 128
-        vec_80 = np.full(80, 1.23, dtype=np.float32)
-        raw_str = serialize_vector(vec_80)
+        # Emulate 81 native features needing padding to 128
+        vec_native = np.full(81, 1.23, dtype=np.float32)
+        raw_str = serialize_vector(vec_native)
         restored = deserialize_vector(raw_str)
         assert restored.shape == (1, 1, 128)
-        assert np.allclose(restored[0, 0, :80], 1.23)
-        assert np.allclose(restored[0, 0, 80:], 0.0)
+        assert np.allclose(restored[0, 0, :81], 1.23)
+        assert np.allclose(restored[0, 0, 81:], 0.0)
 
 
 class TestFeatureStoreCRUD:

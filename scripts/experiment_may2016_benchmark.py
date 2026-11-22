@@ -286,7 +286,7 @@ def run_may2016_benchmark(device: str = "cuda"):
     print("[3/6] Training Stage 1 LightGBM Gatekeeper on CPU...")
     lgbm_model = train_lgbm_gatekeeper(X_train_pool, y_train_pool, seed=42)
     t0 = time.time()
-    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :80])[:, 1]
+    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :81])[:, 1]
     cpu_latency = (time.time() - t0) * 1000.0 / len(test_cohort.X)
 
     y_test_bin = (test_cohort.y > 0).astype(int)

@@ -1,7 +1,7 @@
 """
 Production Script: Train and Persist LightGBM Stage 1 Gatekeeper Model.
 
-Trains a binary LightGBM classifier on the 80 native features from the
+Trains a binary LightGBM classifier on the 81 native features from the
 calibrated context pool, achieves ROC-AUC ~0.893 on May 2016 holdout,
 and persists the model to data/metadata/lgbm_gatekeeper.pkl and .txt.
 """
@@ -62,7 +62,7 @@ def train_and_persist_lgbm():
         )
 
     print(f"  Training pool source: {pool_ctx_path}")
-    print("  Target binary:        p_buy = P(y > 0 | X_80)")
+    print("  Target binary:        p_buy = P(y > 0 | X_81)")
 
     # 1. Load historical training pool (natural population distribution: 43.8% non-buyers, 56.2% buyers)
     X_pool = torch.load(pool_ctx_path, map_location="cpu").float().numpy()
@@ -82,7 +82,7 @@ def train_and_persist_lgbm():
     train_indices = np.array(train_indices)
     rng.shuffle(train_indices)
 
-    X_train_80 = X_pool[train_indices, :80]
+    X_train_native = X_pool[train_indices, :81]
     y_train_binary = (y_pool[train_indices] > 0).astype(np.int32)
 
     clf = lgb.LGBMClassifier(
@@ -98,14 +98,14 @@ def train_and_persist_lgbm():
     )
 
     t0 = time.time()
-    clf.fit(X_train_80, y_train_binary)
+    clf.fit(X_train_native, y_train_binary)
     t_train = time.time() - t0
     print(f"  LightGBM trained in {t_train:.2f}s.")
 
     # 3. Evaluate ROC-AUC on May 2016 Holdout
     try:
         _, _, cohort = load_may2016_cohort()
-        p_test = clf.predict_proba(cohort.X[:, :80])[:, 1]
+        p_test = clf.predict_proba(cohort.X[:, :81])[:, 1]
         y_test_bin = (cohort.y > 0).astype(int)
         test_auc = roc_auc_score(y_test_bin, p_test)
         print(f"  May 2016 Holdout ROC-AUC: {test_auc:.4f}")

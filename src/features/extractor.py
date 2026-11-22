@@ -2,7 +2,7 @@
 Customer Feature Extraction and Transformation Pipeline for TabDPT.
 
 Provides pure functions to extract customer history from Parquet,
-engineer 80 lag/delta/bundle/seasonal features, apply categorical encoding
+engineer 81 lag/delta/bundle/seasonal features, apply categorical encoding
 and normalization, and zero-pad to 128 dimensions.
 """
 
@@ -327,7 +327,7 @@ def get_already_held_mask(customer: pl.DataFrame) -> list[str]:
 
 def prepare_query_vector(query_array: np.ndarray | torch.Tensor) -> np.ndarray:
     """
-    Pads feature columns from native dimension (e.g. 80) up to 128 dimensions with zeros.
+    Pads feature columns from native dimension (e.g. 81) up to 128 dimensions with zeros.
     Returns array of shape [1, 1, 128], dtype float32.
     """
     if isinstance(query_array, torch.Tensor):

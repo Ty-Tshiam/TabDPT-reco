@@ -139,7 +139,7 @@ def run_scaled_benchmark(device: str = "cuda"):
         train_ratio=0.8, eval_sample_size=5000, seed=42
     )
     lgbm_model = train_lgbm_gatekeeper(X_train_pool, y_train_pool, seed=42)
-    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :80])[:, 1]
+    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :81])[:, 1]
     y_test_bin = (test_cohort.y > 0).astype(int)
     test_auc = float(roc_auc_score(y_test_bin, p_buy_lgbm))
     print(f"  LightGBM ROC-AUC on May 2016: {test_auc:.4f}\n")

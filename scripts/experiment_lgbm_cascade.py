@@ -63,8 +63,8 @@ def train_lightgbm_gatekeeper(X_train: np.ndarray, y_train: np.ndarray, seed: in
         f"    Non-Buyers (0): {n_non_buyers} ({n_non_buyers / len(y_train_binary) * 100:.1f}%)"
     )
 
-    # Native features prior to 128-dim padding (first 80 features)
-    X_train_features = X_train[:, :80]
+    # Native features prior to 128-dim padding (first 81 features)
+    X_train_features = X_train[:, :81]
 
     # Initialize LightGBM with calibrated scale_pos_weight or standard tree setup
     clf = lgb.LGBMClassifier(
@@ -101,7 +101,7 @@ def run_cascade_sweep(
     Evaluates cascade across threshold gamma in P_LGBM(Buy) >= gamma.
     """
     # 1. LightGBM Scoring on CPU
-    X_test_features = X_test[:, :80]
+    X_test_features = X_test[:, :81]
     t0 = time.time()
     p_buy_lgbm = lgbm_model.predict_proba(X_test_features)[:, 1]
     cpu_score_time_ms = (time.time() - t0) * 1000.0 / len(X_test)

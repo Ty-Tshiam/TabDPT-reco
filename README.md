@@ -21,7 +21,7 @@ The platform scales from high-throughput tabular feature engineering to low-late
 flowchart TD
     subgraph Offline["1. Offline Data & Precomputed Acceleration (100% Native Polars)"]
         direction TB
-        raw["Raw Banking Data<br/>train_ver2.csv (2.4 GB)"] --> S1["Polars Feature Engineering<br/>(80 lag1/lag2 holdings, velocity deltas, bundles, seasonality)"]
+        raw["Raw Banking Data<br/>train_ver2.csv (2.4 GB)"] --> S1["Polars Feature Engineering<br/>(81 lag1/lag2 holdings, velocity deltas, bundles, seasonality)"]
         S1 --> S2["Categorical Encoding &amp; Normalization"]
         S2 --> S3["Uniform Class Subsampling<br/>(16 classes &times; 4,623 rows)"]
         S3 --> Tensors["73,968 Scaled Context<br/>(context.pt &amp; y.pt)"]
@@ -112,7 +112,7 @@ flowchart TD
 ## 🧩 Core System Components
 
 ### 1. Offline Data & Feature Engineering Pipeline (100% Polars)
-- **Stage 1 (`src/stages/stage1_polars_features.py`)**: Cleans demographics, imputes province median income, and engineers 80 predictive features:
+- **Stage 1 (`src/stages/stage1_polars_features.py`)**: Cleans demographics, imputes province median income, and engineers 81 predictive features:
   - 24 product lag-1 holdings and 10 core product lag-2 holdings.
   - Acquisition/churn velocity deltas for core 7 products (`lag1 - lag2`).
   - Composite financial bundle scores (`payroll`, `investment`, `credit`, `savings`).
@@ -136,7 +136,7 @@ flowchart TD
 ### 3. Production 3-Stage Cascaded Serving & Dual-Predictor Routing
 Implemented in `src/streaming/event_processor.py`:
 - **Stage 1 (CPU LightGBM Gatekeeper)**:
-  - Computes binary propensity: $p_{\text{buy}} = P_{\text{LGBM}}(\text{Buy} \mid X_{80})$ in `< 0.002 ms` on CPU.
+  - Computes binary propensity: $p_{\text{buy}} = P_{\text{LGBM}}(\text{Buy} \mid X_{81})$ in `< 0.002 ms` on CPU.
   - If $p_{\text{buy}} < \gamma_{\text{cache}}$ ($0.20$), instantly returns Class 0 ("Do Nothing / Hold"), **bypassing the GPU on 42.3% to 55.6% of streaming traffic**.
 - **Stage 2 (GPU TabDPT Foundation Model + Odds-Ratio Calibration Gate)**:
   - Executes single-pass inference against the 73.9k uniform context tensor.

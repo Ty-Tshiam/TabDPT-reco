@@ -96,7 +96,7 @@ THETA_CLEAN = 1.8  # Odds-Ratio Calibration (ORC) Gate threshold for clean snipe
 # ==============================================================================
 def pad_and_clip_features(features: np.ndarray) -> np.ndarray:
     """
-    Clips numeric features to [-10.0, 10.0], zero-pads from native 80 to 128 cols,
+    Clips numeric features to [-10.0, 10.0], zero-pads from native 81 to 128 cols,
     and returns a float32 array shaped (1, 1, 128).
     """
     flat = np.asarray(features, dtype=np.float32).flatten()
@@ -144,18 +144,18 @@ def load_lgbm_gatekeeper(model_path: Path = LGBM_GATEKEEPER_PATH):
     )
 
 
-def predict_p_buy(lgbm_model, features_80d: np.ndarray) -> float:
+def predict_p_buy(lgbm_model, features_native: np.ndarray) -> float:
     """
-    Computes binary purchase propensity p_buy = P(Buy | X_80) on CPU in <0.002ms.
+    Computes binary purchase propensity p_buy = P(Buy | X_81) on CPU in <0.002ms.
     Works transparently with both LGBMClassifier and raw Booster.
     """
-    x = np.asarray(features_80d, dtype=np.float32)
+    x = np.asarray(features_native, dtype=np.float32)
     if x.ndim == 1:
         x = x.reshape(1, -1)
     elif x.ndim == 3:
         x = x.reshape(x.shape[0], -1)
-    if x.shape[1] > 80:
-        x = x[:, :80]
+    if x.shape[1] > 81:
+        x = x[:, :81]
 
     if hasattr(lgbm_model, "predict_proba"):
         probs = lgbm_model.predict_proba(x)
@@ -265,7 +265,7 @@ class TabDPTEngine:
 # End-to-End Streaming Execution Cascade (Implement.md Specification)
 # ==============================================================================
 def process_customer_event(
-    features_80d: np.ndarray,
+    features_native: np.ndarray,
     action: str,
     lgbm_model: Any,
     tabdpt_model: Any,
@@ -292,7 +292,7 @@ def process_customer_event(
     # -------------------------------------------------------------------------
     # STAGE 1: CPU LightGBM Gatekeeper (<0.002 ms)
     # -------------------------------------------------------------------------
-    p_buy = predict_p_buy(lgbm_model, features_80d)
+    p_buy = predict_p_buy(lgbm_model, features_native)
     if p_buy < GAMMA_CACHE:
         return {
             "prediction": 0,
@@ -309,7 +309,7 @@ def process_customer_event(
     # -------------------------------------------------------------------------
     # STAGE 2: GPU TabDPT (73,968 Scaled Context) + Odds-Ratio Calibration (ORC) Gate
     # -------------------------------------------------------------------------
-    features_128d = pad_and_clip_features(features_80d)
+    features_128d = pad_and_clip_features(features_native)
     probs_16d = tabdpt_model.predict_proba(features_128d)[0]  # Shape: (16,)
 
     # Extract probabilities for products 1..15
@@ -460,7 +460,7 @@ def run_event_processor():
 
                         # 2. Execute 3-Stage Cascaded Routing
                         result = process_customer_event(
-                            features_80d=x_qry,
+                            features_native=x_qry,
                             action=action,
                             lgbm_model=lgbm_model,
                             tabdpt_model=tabdpt_engine,

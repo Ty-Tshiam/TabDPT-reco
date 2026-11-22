@@ -110,7 +110,7 @@ def run_pipeline_verification(
 
         t_event_start = time.perf_counter()
         res = process_customer_event(
-            features_80d=x_qry,
+            features_native=x_qry,
             action=action,
             lgbm_model=lgbm_model,
             tabdpt_model=tabdpt_engine,

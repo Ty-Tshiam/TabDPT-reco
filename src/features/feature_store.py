@@ -65,7 +65,7 @@ def _compute_fallback_with_polars(
 ) -> tuple[np.ndarray, list[str], dict[str, Any]]:
     """
     On-demand fallback: hydratres customer data from Parquet using Polars,
-    engineers 80 features, encodes, normalizes, and zero-pads to 128 dimensions.
+    engineers 81 features, encodes, normalizes, and zero-pads to 128 dimensions.
     """
     from src.features.extractor import extract_customer_features_polars
 

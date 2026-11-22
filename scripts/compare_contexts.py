@@ -32,7 +32,7 @@ X_test = test_cohort.X
 
 # In Stage 3, is_active_lag1 is the active flag. Let's find its column in X_test:
 # Let's check which feature column in X_test is binary {0, 1} for active status
-for col_idx in range(80):
+for col_idx in range(81):
     vals = np.unique(X_test[:, col_idx])
     if len(vals) == 2 and 0.0 in vals and 1.0 in vals:
         print(f"Binary col {col_idx}: vals={vals}")

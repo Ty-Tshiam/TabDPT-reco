@@ -178,7 +178,7 @@ def run_gpu_forward_pass(
 
 
 def train_lgbm_gatekeeper(X_train: np.ndarray, y_train: np.ndarray, seed: int = 42):
-    """Trains binary LightGBM classifier on native 80 features."""
+    """Trains binary LightGBM classifier on native 81 features."""
     y_binary = (y_train > 0).astype(np.int32)
     clf = lgb.LGBMClassifier(
         n_estimators=150,
@@ -192,7 +192,7 @@ def train_lgbm_gatekeeper(X_train: np.ndarray, y_train: np.ndarray, seed: int = 
         verbose=-1,
     )
     t0 = time.time()
-    clf.fit(X_train[:, :80], y_binary)
+    clf.fit(X_train[:, :81], y_binary)
     print(f"  [Stage 1] LightGBM Gatekeeper trained in {time.time() - t0:.2f}s.")
     return clf
 
@@ -342,7 +342,7 @@ def run_frankenstein_experiment(device: str = "cuda"):
     print("[3/5] Training Stage 1 LightGBM Gatekeeper on CPU...")
     lgbm_model = train_lgbm_gatekeeper(X_train_pool, y_train_pool, seed=42)
     t0 = time.time()
-    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :80])[:, 1]
+    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :81])[:, 1]
     cpu_latency = (time.time() - t0) * 1000.0 / len(test_cohort.X)
 
     y_test_bin = (test_cohort.y > 0).astype(int)
