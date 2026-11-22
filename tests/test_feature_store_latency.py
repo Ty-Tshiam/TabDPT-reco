@@ -6,12 +6,16 @@ compared to hundreds of milliseconds for on-demand Polars Parquet scanning.
 """
 
 import time
+
+import fakeredis
 import numpy as np
 import pytest
-import fakeredis
 
-from src.features.feature_store import RedisFeatureStore
+from src.config import FEATURES_PARQUET
 from src.features.extractor import extract_customer_features_polars
+from src.features.feature_store import RedisFeatureStore
+
+FEATURES_AVAILABLE = any(FEATURES_PARQUET.parent.glob(FEATURES_PARQUET.name))
 
 
 def test_redis_feature_store_point_lookup_latency():
@@ -32,7 +36,7 @@ def test_redis_feature_store_point_lookup_latency():
     n_iters = 500
     for _ in range(n_iters):
         t0 = time.perf_counter()
-        v, h, m = fs.get_customer_features(test_cid, enable_fallback=False)
+        _v, _h, _m = fs.get_customer_features(test_cid, enable_fallback=False)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
     p50 = float(np.percentile(latencies_ms, 50))
@@ -40,13 +44,19 @@ def test_redis_feature_store_point_lookup_latency():
     p99 = float(np.percentile(latencies_ms, 99))
     mean_lat = float(np.mean(latencies_ms))
 
-    print(f"\n[FeatureStore Benchmark] Mean: {mean_lat:.3f}ms | p50: {p50:.3f}ms | p95: {p95:.3f}ms | p99: {p99:.3f}ms")
+    print(
+        f"\n[FeatureStore Benchmark] Mean: {mean_lat:.3f}ms | p50: {p50:.3f}ms | p95: {p95:.3f}ms | p99: {p99:.3f}ms"
+    )
 
     # Strict SLA assertions: p99 must be under 3.0ms
     assert p99 < 3.0
     assert mean_lat < 1.0
 
 
+@pytest.mark.skipif(
+    not FEATURES_AVAILABLE,
+    reason="processed features parquet not available (run Stages 1-2)",
+)
 def test_speedup_over_polars_extraction():
     """Verify that Redis feature store is at least 10x faster than Polars extraction."""
     server = fakeredis.FakeServer()
@@ -65,11 +75,17 @@ def test_speedup_over_polars_extraction():
 
     # 3. Measure Redis lookup time
     t0 = time.perf_counter()
-    v_redis, h_redis, m_redis = fs.get_customer_features(target_cid, enable_fallback=False)
+    v_redis, h_redis, m_redis = fs.get_customer_features(
+        target_cid, enable_fallback=False
+    )
     redis_ms = (time.perf_counter() - t0) * 1000.0
 
-    print(f"\n[Comparison] Polars on-demand: {polars_ms:.2f}ms vs Redis Feature Store: {redis_ms:.3f}ms")
-    print(f"[Speedup] Redis is {polars_ms / max(redis_ms, 0.001):.1f}x faster than Polars on-demand!")
+    print(
+        f"\n[Comparison] Polars on-demand: {polars_ms:.2f}ms vs Redis Feature Store: {redis_ms:.3f}ms"
+    )
+    print(
+        f"[Speedup] Redis is {polars_ms / max(redis_ms, 0.001):.1f}x faster than Polars on-demand!"
+    )
 
     # Verify identical data
     assert np.allclose(v_polars, v_redis)

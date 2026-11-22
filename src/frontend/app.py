@@ -22,7 +22,6 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import streamlit as st
-import torch
 
 try:
     import tritonclient.grpc as grpcclient
@@ -34,7 +33,6 @@ except ImportError:
 from src.config import (
     CLEAN_TEST_PARQUET,
     INDEX_TO_TARGET,
-    RECS_TTL_SECONDS,
     SELECTED_15_TARGETS,
     STREAM_CUSTOMER_EVENTS,
     STREAM_RECOMMENDATIONS,
@@ -1042,7 +1040,7 @@ def load_customer_dossier(customer_id: str):
         if metadata.get("unknown"):
             return None
         return {"row": metadata, "held_products": held}
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back to the Parquet snapshot
         test_df = (
             pl.scan_parquet(str(CLEAN_TEST_PARQUET))
             .filter(pl.col("customer_id") == customer_id)
@@ -1069,7 +1067,9 @@ def get_cached_customer_features(customer_id: str):
 
 
 @st.cache_data(show_spinner=False)
-def run_customer_model_inference(customer_id: str, claimed_tuple: tuple = (), action: str = "query"):
+def run_customer_model_inference(
+    customer_id: str, claimed_tuple: tuple = (), action: str = "query"
+):
     """
     Executes the validated 3-Stage Cascaded Routing Architecture:
     - Stage 1: CPU LightGBM Gatekeeper (<0.002 ms)
@@ -1077,11 +1077,6 @@ def run_customer_model_inference(customer_id: str, claimed_tuple: tuple = (), ac
     - Stage 3: Dual-Predictor + Next-Best-Action Relevance Routing
     """
     from src.streaming.event_processor import (
-        GAMMA_CACHE,
-        GAMMA_LIVE,
-        NOISY_SINKS,
-        THETA_CLEAN,
-        THETA_NOISY,
         process_customer_event,
     )
 
@@ -1108,7 +1103,7 @@ def run_customer_model_inference(customer_id: str, claimed_tuple: tuple = (), ac
     try:
         p16 = tabdpt_engine.predict_proba(x_qry)[0]
         prob_dict = {INDEX_TO_TARGET[i]: float(p16[i]) for i in range(16)}
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back to the cascade's probabilities
         prob_dict = {"do_nothing": 1.0 - float(res.get("p_buy", 0.0))}
         if res.get("predicted_product") != "do_nothing":
             prob_dict[res.get("predicted_product")] = float(res.get("p_buy", 0.1))
@@ -1161,6 +1156,9 @@ def execute_pipeline_for_event(customer_id: str, action: str):
         "p_buy": f"{infer_data['p_buy']:.4f}",
         "odds_ratio": f"{infer_data['odds_ratio']:.4f}",
         "regime": str(infer_data["regime"]),
+        "triton_ms": f"{infer_data['cascade_ms']:.2f}"
+        if not infer_data.get("gpu_skipped")
+        else "0.00",
         "latency_ms": f"{gateway_latency:.2f}",
         "cascade_ms": f"{infer_data['cascade_ms']:.2f}",
         "feat_ms": f"{infer_data['feat_ms']:.2f}",
@@ -1217,7 +1215,7 @@ def render_offer_modal(product_key: str, action_key: str):
 
                 fs = RedisFeatureStore(redis_client=get_redis())
                 fs.update_held_products(active_cid, product_key)
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 - UI mutation is best-effort
                 pass
 
             # Record welcome activation in customer live ledger
@@ -1353,7 +1351,9 @@ with kpi_c2:
     )
 with kpi_c3:
     if triton_ok:
-        st.metric(label="Model Serving", value="Triton Server", delta="Port 8001 (KV-Cache)")
+        st.metric(
+            label="Model Serving", value="Triton Server", delta="Port 8001 (KV-Cache)"
+        )
     else:
         st.metric(
             label="Model Serving",
@@ -1438,7 +1438,9 @@ with tab_portal:
             reg = tx.get("regime", "")
             p_b = tx.get("p_buy", "N/A")
             o_r = tx.get("odds_ratio", "N/A")
-            top_p_name = PRODUCT_METADATA.get(tx.get("top_product", ""), {}).get("name", tx.get("top_product", ""))
+            top_p_name = PRODUCT_METADATA.get(tx.get("top_product", ""), {}).get(
+                "name", tx.get("top_product", "")
+            )
 
             if tx.get("is_active"):
                 st.markdown(
@@ -1636,7 +1638,9 @@ with tab_ai:
         last_action = data.get("action", "query")
         latency = data.get("latency_ms", "N/A")
         ts = data.get("timestamp", "Just now")
-        regime = data.get("regime", "candidate_c_live_push" if is_active else "stage2_gate1c_hold")
+        regime = data.get(
+            "regime", "candidate_c_live_push" if is_active else "stage2_gate1c_hold"
+        )
         gpu_skipped = data.get("gpu_skipped") in ("true", True, "True")
 
         try:
@@ -1684,23 +1688,39 @@ with tab_ai:
         elif regime == "candidate_a_silent_cache":
             card_class = "reco-hero-card-suppressed"
             status_text = "💾 CACHE PREDICTOR: SILENT REDIS UPDATE (p_buy ≥ 0.20)"
-            status_badge = "<span class='regime-badge-cache'>Cache Predictor: Silent Update</span>"
+            status_badge = (
+                "<span class='regime-badge-cache'>Cache Predictor: Silent Update</span>"
+            )
             decision_kpi = "Cache Predictor 💾"
             decision_sub = "recs:{cust_id} Stored"
             gpu_kpi = "🖥️ Invoked RTX 3090"
             gpu_sub = "54.3% Sniper Precision"
         elif regime == "candidate_c_live_push":
             card_class = "reco-hero-card-active"
-            status_text = "🔥 LIVE PREDICTOR: ACTIVE PUSH ALERT (p_buy ≥ 0.30 + Matrix Match)"
-            status_badge = "<span class='regime-badge-live'>Live Predictor: Push Alert</span>"
+            status_text = (
+                "🔥 LIVE PREDICTOR: ACTIVE PUSH ALERT (p_buy ≥ 0.30 + Matrix Match)"
+            )
+            status_badge = (
+                "<span class='regime-badge-live'>Live Predictor: Push Alert</span>"
+            )
             decision_kpi = "Live Alert Push 🔥"
             decision_sub = "MAP@7: 0.8198"
             gpu_kpi = "🖥️ Invoked RTX 3090"
             gpu_sub = "High Relevance Match"
         else:
-            card_class = "reco-hero-card-active" if is_active else "reco-hero-card-suppressed"
-            status_text = "🔥 ACTIVE NEXT-BEST-ACTION MATCH" if is_active else "⏸️ DECISION: NO ACTION"
-            status_badge = "<span class='status-badge-ok'>Active Trigger</span>" if is_active else "<span class='status-badge-warn'>No Action</span>"
+            card_class = (
+                "reco-hero-card-active" if is_active else "reco-hero-card-suppressed"
+            )
+            status_text = (
+                "🔥 ACTIVE NEXT-BEST-ACTION MATCH"
+                if is_active
+                else "⏸️ DECISION: NO ACTION"
+            )
+            status_badge = (
+                "<span class='status-badge-ok'>Active Trigger</span>"
+                if is_active
+                else "<span class='status-badge-warn'>No Action</span>"
+            )
             decision_kpi = "Active Pitch 🔥" if is_active else "No Action ⏸️"
             decision_sub = regime
             gpu_kpi = "⚡ Bypassed" if gpu_skipped else "🖥️ Invoked RTX 3090"
@@ -1748,14 +1768,18 @@ with tab_ai:
             st.metric(
                 label="Stage 1 Purchase Propensity",
                 value=f"{p_buy_val * 100:.1f}%",
-                delta="≥ 0.20 (Stage 2 Pass)" if p_buy_val >= 0.20 else "< 0.20 (Bypassed)",
+                delta="≥ 0.20 (Stage 2 Pass)"
+                if p_buy_val >= 0.20
+                else "< 0.20 (Bypassed)",
                 delta_color="normal" if p_buy_val >= 0.20 else "inverse",
             )
         with ai_kpi3:
             st.metric(
                 label="Stage 2 Calibrated Odds Ratio",
                 value=f"{odds_val:.2f}x",
-                delta="Signal Strong (≥ 1.8x)" if odds_val >= 1.8 else "Suppressed (< 1.8x)",
+                delta="Signal Strong (≥ 1.8x)"
+                if odds_val >= 1.8
+                else "Suppressed (< 1.8x)",
                 delta_color="normal" if odds_val >= 1.8 else "inverse",
             )
         with ai_kpi4:
@@ -1855,14 +1879,9 @@ with tab_ai:
         with col_right:
             st.subheader("📊 Class Propensity Distribution")
 
-            # User toggle for Hold / Do Nothing
-            show_hold = st.checkbox(
-                "Include 'Hold / No Action' in Distribution Chart", value=False
-            )
-
             chart_items = []
             for k, v in probs_data.items():
-                if not show_hold and k == "do_nothing":
+                if k == "do_nothing":
                     continue
                 chart_items.append(
                     {
@@ -1955,7 +1974,9 @@ with tab_stream:
             act_title = BANKING_ACTIVITIES.get(act_raw, {}).get("title", act_raw)
             action_counts[act_title] = action_counts.get(act_title, 0) + 1
 
-            regime_raw = payload.get("regime", "candidate_c_live_push" if is_active else "stage2_gate1c_hold")
+            regime_raw = payload.get(
+                "regime", "candidate_c_live_push" if is_active else "stage2_gate1c_hold"
+            )
             gpu_skipped = payload.get("gpu_skipped") in ("true", True, "True")
 
             if regime_raw == "stage1_cpu_hold":
@@ -2004,7 +2025,12 @@ with tab_stream:
                     "Execution Regime": regime_label,
                     "p(Buy)": f"{p_buy_val:.3f}" if p_buy_val is not None else "N/A",
                     "Odds Ratio": f"{odds_val:.2f}x" if odds_val is not None else "N/A",
-                    "GPU Status": "⚡ Bypassed (<1.1ms)" if gpu_skipped else "🖥️ Invoked",
+                    "GPU Status": "⚡ Bypassed (<1.1ms)"
+                    if gpu_skipped
+                    else "🖥️ Invoked",
+                    "Triton Serving (ms)": f"{triton_val:.2f}"
+                    if (triton_val is not None and not gpu_skipped and triton_val > 0)
+                    else ("⚡ Bypassed" if gpu_skipped else "N/A"),
                     "Serving Latency (ms)": f"{lat_val:.2f}"
                     if lat_val is not None
                     else "N/A",
@@ -2107,17 +2133,17 @@ with tab_stream:
             '<span style="font-size: 2.5rem;">📡</span>'
             '<h3 style="color: #065F46; margin: 12px 0 6px 0; font-weight: 700;">Live Telemetry & Stream Ingestion Standby</h3>'
             '<p style="color: #64748B; max-width: 620px; margin: 0 auto 20px auto; font-size: 0.95rem;">'
-            'Redis Streams engine is online and listening on <code>stream:customer_events</code> and <code>stream:recommendations</code>.<br/>'
-            'Go to the <strong>🏦 Customer Online Bank Portal</strong> tab and trigger any banking action (e.g. Deposit Monthly Paycheck, High-Value Capital Wire, Utility Payment) to stream real-time telemetry.'
-            '</p>'
+            "Redis Streams engine is online and listening on <code>stream:customer_events</code> and <code>stream:recommendations</code>.<br/>"
+            "Go to the <strong>🏦 Customer Online Bank Portal</strong> tab and trigger any banking action (e.g. Deposit Monthly Paycheck, High-Value Capital Wire, Utility Payment) to stream real-time telemetry."
+            "</p>"
             '<div style="display: flex; justify-content: center; gap: 32px; margin-top: 16px; font-size: 0.92rem; color: #334155; flex-wrap: wrap;">'
             '<div><strong>In-Context Size:</strong> <span style="color: #059669; font-weight: 700;">73,968 Uniform Rows</span></div>'
             '<div><strong>GPU Compute Saved:</strong> <span style="color: #059669; font-weight: 700;">42.3%–55.6% Bypassed</span></div>'
             '<div><strong>Conditional Alert MAP@7:</strong> <span style="color: #059669; font-weight: 700;">0.8198 🟢 (Top-1 Sniper)</span></div>'
             '<div><strong>Non-Buyer Hold Rate:</strong> <span style="color: #059669; font-weight: 700;">91.05% Safe</span></div>'
             '<div><strong>Benchmark Latency:</strong> <span style="color: #059669; font-weight: 700;">&lt;1.1 ms CPU / 17.2 ms GPU</span></div>'
-            '</div>'
-            '</div>'
+            "</div>"
+            "</div>"
         )
         st.markdown(standby_html, unsafe_allow_html=True)
 
@@ -2127,7 +2153,9 @@ with tab_stream:
 # =============================================================================
 with tab_arch:
     st.subheader("🏛️ Architecture Blueprint: Real-Time Event Recommender")
-    st.caption("High-level overview of the event-driven serving pipeline from bank action trigger to Next-Best-Action recommendation.")
+    st.caption(
+        "High-level overview of the event-driven serving pipeline from bank action trigger to Next-Best-Action recommendation."
+    )
 
     st.markdown("""
     ```text

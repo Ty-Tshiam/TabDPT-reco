@@ -11,10 +11,11 @@ import json
 import sys
 import time
 from pathlib import Path
+
 import numpy as np
 import polars as pl
 import torch
-from sklearn.metrics import roc_auc_score, average_precision_score
+from sklearn.metrics import roc_auc_score
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -24,34 +25,30 @@ tabdpt_src = PROJECT_ROOT / "src" / "TabDPT-inference" / "src"
 if tabdpt_src.exists() and str(tabdpt_src) not in sys.path:
     sys.path.insert(0, str(tabdpt_src))
 
-from tabdpt.model import TabDPTModel
-from src.config import (
-    CONTEXT_TENSOR_PATH,
-    DATA_DIR,
-    INDEX_TO_TARGET,
-    NON_FEATURE_COLS,
-    NORMALIZED_DATASET_PARQUET,
-    SELECTED_15_TARGETS,
-    Y_TENSOR_PATH,
+from scripts.experiment_context_splits import load_tabdpt_model
+from scripts.experiment_distribution_gating import (
+    precompute_rankings,
 )
-from src.benchmark_model.data_loader import BenchmarkCohort, prepare_benchmark_datasets
-from scripts.experiment_context_splits import load_tabdpt_model, sample_split_from_pool
 from scripts.experiment_frankenstein import (
     run_gpu_forward_pass,
     train_lgbm_gatekeeper,
-)
-from scripts.experiment_distribution_gating import (
-    compute_ap_at_k,
-    precompute_rankings,
 )
 from scripts.experiment_may2016_benchmark import (
     evaluate_pipeline_config,
     evaluate_three_tier_metrics,
     load_may2016_cohort,
 )
+from src.benchmark_model.data_loader import prepare_benchmark_datasets
+from src.config import (
+    DATA_DIR,
+    NON_FEATURE_COLS,
+    NORMALIZED_DATASET_PARQUET,
+)
 
 
-def build_scaled_context_tensor(samples_per_class: int = 4600, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
+def build_scaled_context_tensor(
+    samples_per_class: int = 4600, seed: int = 42
+) -> tuple[np.ndarray, np.ndarray]:
     tensor_path = DATA_DIR / "tensors" / f"context_scaled_{samples_per_class * 16}.pt"
     y_path = DATA_DIR / "tensors" / f"y_scaled_{samples_per_class * 16}.pt"
 
@@ -62,11 +59,15 @@ def build_scaled_context_tensor(samples_per_class: int = 4600, seed: int = 42) -
         return X_ctx, y_ctx
 
     t0 = time.time()
-    print(f"[Scaled Context] Sampling {samples_per_class} rows per class from normalized_dataset.parquet...")
+    print(
+        f"[Scaled Context] Sampling {samples_per_class} rows per class from normalized_dataset.parquet..."
+    )
     df = pl.scan_parquet(str(NORMALIZED_DATASET_PARQUET))
 
     schema = df.collect_schema()
-    feature_cols = [c for c in schema.names() if c not in NON_FEATURE_COLS and c != "added_products"]
+    feature_cols = [
+        c for c in schema.names() if c not in NON_FEATURE_COLS and c != "added_products"
+    ]
 
     sampled_dfs = []
     for c in range(16):
@@ -101,24 +102,36 @@ def run_scaled_benchmark(device: str = "cuda"):
     output_dir = DATA_DIR / "benchmark_output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  SCALED CONTEXT BENCHMARK (73,600 ROWS) VS. 5K BASELINE & UNIFORM")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print(f"  Device:          {device}")
-    print(f"  Cohort Date:     May 28, 2016 (Holdout)")
-    print(f"  Cohort Size:     5,000 queries")
-    print(f"  Scaled Context:  73,600 rows (4,600 rows/class, 16 classes strictly uniform)")
-    print("================================================================================\n")
+    print("  Cohort Date:     May 28, 2016 (Holdout)")
+    print("  Cohort Size:     5,000 queries")
+    print(
+        "  Scaled Context:  73,600 rows (4,600 rows/class, 16 classes strictly uniform)"
+    )
+    print(
+        "================================================================================\n"
+    )
 
     # 1. Load May 2016 Cohort
     print("[1/5] Loading May 2016 evaluation cohort...")
-    X_test, y_test, test_cohort = load_may2016_cohort()
+    _X_test, y_test, test_cohort = load_may2016_cohort()
     print(f"  May 2016 cohort loaded: {len(y_test)} queries.\n")
 
     # 2. Build / Load Scaled 73.6k Context
     print("[2/5] Building strictly balanced 73,600-row context tensor...")
-    X_ctx_scaled, y_ctx_scaled = build_scaled_context_tensor(samples_per_class=4600, seed=42)
-    print(f"  Context ready: shape={X_ctx_scaled.shape}, classes={len(np.unique(y_ctx_scaled))}.\n")
+    X_ctx_scaled, y_ctx_scaled = build_scaled_context_tensor(
+        samples_per_class=4600, seed=42
+    )
+    print(
+        f"  Context ready: shape={X_ctx_scaled.shape}, classes={len(np.unique(y_ctx_scaled))}.\n"
+    )
 
     # 3. Train LightGBM Gatekeeper on CPU
     print("[3/5] Training LightGBM Gatekeeper on CPU...")
@@ -132,10 +145,12 @@ def run_scaled_benchmark(device: str = "cuda"):
     print(f"  LightGBM ROC-AUC on May 2016: {test_auc:.4f}\n")
 
     # 4. Initialize TabDPT Model and Forward Pass on Scaled Context
-    print(f"[4/5] Initializing TabDPTModel and executing forward pass with 73,600 context rows on {device}...")
+    print(
+        f"[4/5] Initializing TabDPTModel and executing forward pass with 73,600 context rows on {device}..."
+    )
     model = load_tabdpt_model(device=device)
 
-    t0 = time.time()
+    time.time()
     logits_scaled, probs_scaled, t_infer = run_gpu_forward_pass(
         model=model,
         X_ctx=X_ctx_scaled,
@@ -144,7 +159,9 @@ def run_scaled_benchmark(device: str = "cuda"):
         device=device,
         batch_size=250,
     )
-    print(f"  Scaled 73.6k context forward pass completed in {t_infer:.2f}s! Logits shape: {logits_scaled.shape}\n")
+    print(
+        f"  Scaled 73.6k context forward pass completed in {t_infer:.2f}s! Logits shape: {logits_scaled.shape}\n"
+    )
 
     # 5. Evaluate Scaled Context Configurations
     print("[5/5] Evaluating Scaled 73.6k Context against 5k Baseline & 5k Uniform...")
@@ -186,7 +203,9 @@ def run_scaled_benchmark(device: str = "cuda"):
         theta_clean=1.2,
         cohort=test_cohort,
     )
-    res_scaled_p30["config_label"] = "Scaled Context 73.6k + Pipeline (gamma=0.30) [Rec]"
+    res_scaled_p30["config_label"] = (
+        "Scaled Context 73.6k + Pipeline (gamma=0.30) [Rec]"
+    )
     eval_results.append(res_scaled_p30)
 
     # D. Scaled Context + Pipeline (gamma=0.50)
@@ -198,7 +217,9 @@ def run_scaled_benchmark(device: str = "cuda"):
         theta_clean=1.2,
         cohort=test_cohort,
     )
-    res_scaled_p50["config_label"] = "Scaled Context 73.6k + Pipeline (gamma=0.50) [High Hold]"
+    res_scaled_p50["config_label"] = (
+        "Scaled Context 73.6k + Pipeline (gamma=0.50) [High Hold]"
+    )
     eval_results.append(res_scaled_p50)
 
     # Load 5k benchmarks from previous run for direct comparison
@@ -207,14 +228,25 @@ def run_scaled_benchmark(device: str = "cuda"):
         with open(prev_json, "r") as f:
             prev_data = json.load(f)
             for r in prev_data.get("results", []):
-                if any(k in r["config_label"] for k in ["Original Baseline", "Initial Uniform (split_uniform_classes, raw)", "Initial Uniform + Pipeline (gamma=0.30"]):
+                if any(
+                    k in r["config_label"]
+                    for k in [
+                        "Original Baseline",
+                        "Initial Uniform (split_uniform_classes, raw)",
+                        "Initial Uniform + Pipeline (gamma=0.30",
+                    ]
+                ):
                     eval_results.insert(0, r)
 
     print("\nBenchmark Results Summary on May 2016 Holdout:")
-    print(f"{'Configuration':<55} | {'Hold':<6} | {'Sniper':<7} | {'Overall':<7} | {'GPU Saved':<9} | {'Cond MAP@7':<10} | {'Uncond MAP':<10}")
+    print(
+        f"{'Configuration':<55} | {'Hold':<6} | {'Sniper':<7} | {'Overall':<7} | {'GPU Saved':<9} | {'Cond MAP@7':<10} | {'Uncond MAP':<10}"
+    )
     print("-" * 125)
     for r in eval_results:
-        print(f"{r['config_label']:<55} | {r['non_buyer_top1_acc']:5.1f}% | {r['buyer_top1_acc']:6.1f}% | {r['overall_top1_acc']:6.1f}% | {r['gpu_passes_saved_pct']:8.1f}% | {r['conditional_alert_map7']:10.4f} | {r['unconditional_cached_map7']:10.4f}")
+        print(
+            f"{r['config_label']:<55} | {r['non_buyer_top1_acc']:5.1f}% | {r['buyer_top1_acc']:6.1f}% | {r['overall_top1_acc']:6.1f}% | {r['gpu_passes_saved_pct']:8.1f}% | {r['conditional_alert_map7']:10.4f} | {r['unconditional_cached_map7']:10.4f}"
+        )
 
     # Save to JSON
     json_path = output_dir / "scaled_context_benchmark_results.json"
@@ -232,11 +264,20 @@ def run_scaled_benchmark(device: str = "cuda"):
         )
 
     # Save Markdown Report
-    generate_scaled_report(eval_results, output_dir / "scaled_context_benchmark_results.md", len(y_ctx_scaled), t_infer)
-    print(f"\n[Done] Benchmark complete! Results saved to {json_path} and {output_dir / 'scaled_context_benchmark_results.md'}.")
+    generate_scaled_report(
+        eval_results,
+        output_dir / "scaled_context_benchmark_results.md",
+        len(y_ctx_scaled),
+        t_infer,
+    )
+    print(
+        f"\n[Done] Benchmark complete! Results saved to {json_path} and {output_dir / 'scaled_context_benchmark_results.md'}."
+    )
 
 
-def generate_scaled_report(results: list[dict], out_path: Path, n_ctx: int, infer_time: float):
+def generate_scaled_report(
+    results: list[dict], out_path: Path, n_ctx: int, infer_time: float
+):
     lines = [
         f"# Scaled Context Benchmark ({n_ctx:,} Rows): May 2016 Holdout",
         "",

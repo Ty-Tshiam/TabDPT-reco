@@ -44,3 +44,8 @@ catboost_info/
 # MLflow Tracking & Registry
 mlruns/
 mlflow.db
+# CI test artifacts
+coverage.xml
+junit/
+.coverage
+

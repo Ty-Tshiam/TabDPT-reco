@@ -8,6 +8,7 @@ import json
 import sys
 import time
 from pathlib import Path
+
 import numpy as np
 
 # Ensure project root is in sys.path
@@ -31,26 +32,40 @@ def compute_ap_at_k(recommended: list[str], actual: list[str], k: int = 7) -> fl
     return score / min(len(actual), k)
 
 
-def compute_map_at_k(all_recommended: list[list[str]], all_actual: list[list[str]], k: int = 7) -> float:
-    scores = [compute_ap_at_k(recs, actual, k=k) for recs, actual in zip(all_recommended, all_actual) if actual]
+def compute_map_at_k(
+    all_recommended: list[list[str]], all_actual: list[list[str]], k: int = 7
+) -> float:
+    scores = [
+        compute_ap_at_k(recs, actual, k=k)
+        for recs, actual in zip(all_recommended, all_actual)
+        if actual
+    ]
     return float(np.mean(scores)) if scores else 0.0
 
 
-def compute_ndcg_at_k(all_recommended: list[list[str]], all_actual: list[list[str]], k: int = 7) -> float:
+def compute_ndcg_at_k(
+    all_recommended: list[list[str]], all_actual: list[list[str]], k: int = 7
+) -> float:
     scores = []
     for recs, actual in zip(all_recommended, all_actual):
         if not actual:
             continue
         actual_set = set(actual)
         top_recs = recs[:k]
-        dcg = sum(1.0 / np.log2(i + 2.0) for i, item in enumerate(top_recs) if item in actual_set)
+        dcg = sum(
+            1.0 / np.log2(i + 2.0)
+            for i, item in enumerate(top_recs)
+            if item in actual_set
+        )
         ideal_hits = min(len(actual), k)
         idcg = sum(1.0 / np.log2(i + 2.0) for i in range(ideal_hits))
         scores.append(dcg / idcg if idcg > 0.0 else 0.0)
     return float(np.mean(scores)) if scores else 0.0
 
 
-def compute_mrr(all_recommended: list[list[str]], all_actual: list[list[str]], k: int = 7) -> float:
+def compute_mrr(
+    all_recommended: list[list[str]], all_actual: list[list[str]], k: int = 7
+) -> float:
     reciprocal_ranks = []
     for recs, actual in zip(all_recommended, all_actual):
         if not actual:
@@ -65,7 +80,9 @@ def compute_mrr(all_recommended: list[list[str]], all_actual: list[list[str]], k
     return float(np.mean(reciprocal_ranks)) if reciprocal_ranks else 0.0
 
 
-def compute_recall_and_hit_rate_at_k(all_recommended: list[list[str]], all_actual: list[list[str]], k: int = 7) -> tuple[float, float]:
+def compute_recall_and_hit_rate_at_k(
+    all_recommended: list[list[str]], all_actual: list[list[str]], k: int = 7
+) -> tuple[float, float]:
     recalls = []
     hits = []
     for recs, actual in zip(all_recommended, all_actual):
@@ -76,7 +93,9 @@ def compute_recall_and_hit_rate_at_k(all_recommended: list[list[str]], all_actua
         matched = top_recs.intersection(actual_set)
         recalls.append(len(matched) / len(actual))
         hits.append(1.0 if len(matched) > 0 else 0.0)
-    return float(np.mean(recalls)) if recalls else 0.0, float(np.mean(hits)) if hits else 0.0
+    return float(np.mean(recalls)) if recalls else 0.0, float(
+        np.mean(hits)
+    ) if hits else 0.0
 
 
 def load_cached_data():
@@ -150,14 +169,20 @@ def evaluate_decision(
     }
 
 
-def precompute_rankings(probs: np.ndarray, held_products: list[list[str]]) -> list[list[str]]:
+def precompute_rankings(
+    probs: np.ndarray, held_products: list[list[str]]
+) -> list[list[str]]:
     """Pre-computes top-7 product recommendations for each query based on product probabilities."""
     base_recs = []
     for i in range(len(probs)):
         held_set = set(held_products[i])
         prod_probs = probs[i, 1:16]
         order = np.argsort(-prod_probs)
-        recs = [SELECTED_15_TARGETS[idx] for idx in order if SELECTED_15_TARGETS[idx] not in held_set]
+        recs = [
+            SELECTED_15_TARGETS[idx]
+            for idx in order
+            if SELECTED_15_TARGETS[idx] not in held_set
+        ]
         base_recs.append(recs[:7])
     return base_recs
 
@@ -290,8 +315,7 @@ def sweep_gate_1b_entropy(
 def breakdown_false_positives(probs: np.ndarray, y_test: np.ndarray):
     """Computes detailed FP breakdown across non-buyer queries."""
     preds = np.argmax(probs, axis=1)
-    non_buyer_mask = (y_test == 0)
-    buyer_mask = (y_test > 0)
+    non_buyer_mask = y_test == 0
 
     nb_preds = preds[non_buyer_mask]
     fp_mask = nb_preds > 0
@@ -301,22 +325,24 @@ def breakdown_false_positives(probs: np.ndarray, y_test: np.ndarray):
     breakdown = []
     for c in range(1, 16):
         c_name = INDEX_TO_TARGET[c]
-        c_true_mask = (y_test == c)
+        c_true_mask = y_test == c
         c_true_count = int(np.sum(c_true_mask))
         c_tp = int(np.sum((preds == c) & c_true_mask))
         c_fp_nb = int(np.sum((preds == c) & non_buyer_mask))
         c_fp_pct = (c_fp_nb / total_fp * 100.0) if total_fp > 0 else 0.0
-        prec_vs_nb = (c_tp / (c_tp + c_fp_nb + 1e-9) * 100.0)
+        prec_vs_nb = c_tp / (c_tp + c_fp_nb + 1e-9) * 100.0
 
-        breakdown.append({
-            "class_idx": c,
-            "product": c_name,
-            "true_count": c_true_count,
-            "tp": c_tp,
-            "fp_nb": c_fp_nb,
-            "fp_share_pct": round(c_fp_pct, 1),
-            "prec_vs_nb": round(prec_vs_nb, 1),
-        })
+        breakdown.append(
+            {
+                "class_idx": c,
+                "product": c_name,
+                "true_count": c_true_count,
+                "tp": c_tp,
+                "fp_nb": c_fp_nb,
+                "fp_share_pct": round(c_fp_pct, 1),
+                "prec_vs_nb": round(prec_vs_nb, 1),
+            }
+        )
 
     return breakdown, total_nb, total_fp
 
@@ -324,7 +350,7 @@ def breakdown_false_positives(probs: np.ndarray, y_test: np.ndarray):
 def optimize_per_class_thresholds(
     probs: np.ndarray,
     y_test: np.ndarray,
-    base_thetas: list[float] = [1.0, 1.2, 1.5, 1.8, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0],
+    base_thetas: list[float] | None = None,
     min_buyer_top1: float = 45.0,
     seed: int = 42,
 ) -> tuple[np.ndarray, dict]:
@@ -333,6 +359,8 @@ def optimize_per_class_thresholds(
     on a 50/50 split to maximize Non-Buyer Hold accuracy while maintaining
     Buyer Top-1 >= min_buyer_top1.
     """
+    if base_thetas is None:
+        base_thetas = [1.0, 1.2, 1.5, 1.8, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0]
     n = len(probs)
     rng = np.random.default_rng(seed)
     shuffled_idx = rng.permutation(n)
@@ -370,7 +398,6 @@ def optimize_per_class_thresholds(
     for pass_num in range(3):
         for c in range(1, 16):
             best_t = theta_vec[c]
-            best_val_nb = -1.0
 
             for candidate_t in base_thetas:
                 temp_vec = theta_vec.copy()
@@ -379,7 +406,11 @@ def optimize_per_class_thresholds(
 
                 # Objective: Maximize non-buyer hold subject to b_acc >= min_buyer_top1
                 # If b_acc < min_buyer_top1, penalize severely
-                score = nb_acc if b_acc >= min_buyer_top1 else (nb_acc - (min_buyer_top1 - b_acc) * 10.0)
+                score = (
+                    nb_acc
+                    if b_acc >= min_buyer_top1
+                    else (nb_acc - (min_buyer_top1 - b_acc) * 10.0)
+                )
 
                 if score > best_score:
                     best_score = score
@@ -388,7 +419,10 @@ def optimize_per_class_thresholds(
             theta_vec[c] = best_t
 
     b_val, nb_val = evaluate_vec(theta_vec, val_idx)
-    return theta_vec, {"val_buyer_top1": round(b_val, 2), "val_nb_hold": round(nb_val, 2)}
+    return theta_vec, {
+        "val_buyer_top1": round(b_val, 2),
+        "val_nb_hold": round(nb_val, 2),
+    }
 
 
 def evaluate_per_class_vector(
@@ -422,13 +456,17 @@ def run_experiment():
     output_dir = DATA_DIR / "benchmark_output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  EXPERIMENT 1: DISTRIBUTION-SHAPE & PER-CLASS GATING (0 GPU PASSES)")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
 
     # Load cache
     t0 = time.time()
-    logits, probs, y_test, is_cold, held_products, actual_products = load_cached_data()
+    _logits, probs, y_test, is_cold, held_products, actual_products = load_cached_data()
     print(f"Loaded {len(probs)} cached queries in {time.time() - t0:.2f}s.\n")
 
     base_recs = precompute_rankings(probs, held_products)
@@ -436,11 +474,17 @@ def run_experiment():
     # 1. False Positives Breakdown (for Gate 1C)
     print("[1/5] Analyzing Non-Buyer False Positive Breakdown across 15 products...")
     fp_breakdown, total_nb, total_fp = breakdown_false_positives(probs, y_test)
-    print(f"  Total Non-Buyers: {total_nb} | Raw False Positives: {total_fp} ({(total_fp/total_nb)*100:.1f}%)")
-    print(f"  {'Class':<6} {'Product':<25} {'True':<6} {'TP':<6} {'FP (NB)':<8} {'FP Share':<10} {'Prec vs NB':<12}")
+    print(
+        f"  Total Non-Buyers: {total_nb} | Raw False Positives: {total_fp} ({(total_fp / total_nb) * 100:.1f}%)"
+    )
+    print(
+        f"  {'Class':<6} {'Product':<25} {'True':<6} {'TP':<6} {'FP (NB)':<8} {'FP Share':<10} {'Prec vs NB':<12}"
+    )
     print("  " + "-" * 75)
     for b in sorted(fp_breakdown, key=lambda x: x["fp_nb"], reverse=True):
-        print(f"  {b['class_idx']:<6} {b['product']:<25} {b['true_count']:<6} {b['tp']:<6} {b['fp_nb']:<8} {b['fp_share_pct']:<10.1f}% {b['prec_vs_nb']:<12.1f}%")
+        print(
+            f"  {b['class_idx']:<6} {b['product']:<25} {b['true_count']:<6} {b['tp']:<6} {b['fp_nb']:<8} {b['fp_share_pct']:<10.1f}% {b['prec_vs_nb']:<12.1f}%"
+        )
     print()
 
     # 2. Baseline Scalar Sweep
@@ -451,27 +495,48 @@ def run_experiment():
     )
     print("  Baseline sweep complete. Sample points:")
     for res in baseline_results:
-        print(f"    theta={res['theta']:<4} -> Non-Buyer Hold: {res['non_buyer_top1_acc']:5.1f}% | Buyer Top-1: {res['buyer_top1_acc']:5.1f}% | Overall: {res['overall_top1_acc']:5.1f}% | MAP@7: {res['map7']:.4f}")
+        print(
+            f"    theta={res['theta']:<4} -> Non-Buyer Hold: {res['non_buyer_top1_acc']:5.1f}% | Buyer Top-1: {res['buyer_top1_acc']:5.1f}% | Overall: {res['overall_top1_acc']:5.1f}% | MAP@7: {res['map7']:.4f}"
+        )
     print()
 
     # 3. Gate 1A: Sniper Spike Margin Sweep
     deltas = [0.00, 0.02, 0.04, 0.06, 0.08, 0.10, 0.15]
     print("[3/5] Running Gate 1A: Sniper Spike Margin Sweep (theta x delta)...")
     gate_1a_results = sweep_gate_1a_sniper_spike(
-        probs, thetas, deltas, y_test, is_cold, held_products, actual_products, base_recs
+        probs,
+        thetas,
+        deltas,
+        y_test,
+        is_cold,
+        held_products,
+        actual_products,
+        base_recs,
     )
     print(f"  Gate 1A evaluated {len(gate_1a_results)} parameter combinations.")
 
     # Sort Gate 1A by highest Non-Buyer Hold subject to Buyer Top-1 >= 45.0%
     qualifying_1a = [r for r in gate_1a_results if r["buyer_top1_acc"] >= 45.0]
-    best_1a_45 = max(qualifying_1a, key=lambda x: x["non_buyer_top1_acc"]) if qualifying_1a else None
+    best_1a_45 = (
+        max(qualifying_1a, key=lambda x: x["non_buyer_top1_acc"])
+        if qualifying_1a
+        else None
+    )
     qualifying_1a_40 = [r for r in gate_1a_results if r["buyer_top1_acc"] >= 40.0]
-    best_1a_40 = max(qualifying_1a_40, key=lambda x: x["non_buyer_top1_acc"]) if qualifying_1a_40 else None
+    best_1a_40 = (
+        max(qualifying_1a_40, key=lambda x: x["non_buyer_top1_acc"])
+        if qualifying_1a_40
+        else None
+    )
 
     if best_1a_45:
-        print(f"  Best Gate 1A (Buyer Top-1 >= 45%): theta={best_1a_45['theta']}, delta={best_1a_45['delta']} -> NB Hold: {best_1a_45['non_buyer_top1_acc']}%, Buyer Top-1: {best_1a_45['buyer_top1_acc']}%, MAP@7: {best_1a_45['map7']}")
+        print(
+            f"  Best Gate 1A (Buyer Top-1 >= 45%): theta={best_1a_45['theta']}, delta={best_1a_45['delta']} -> NB Hold: {best_1a_45['non_buyer_top1_acc']}%, Buyer Top-1: {best_1a_45['buyer_top1_acc']}%, MAP@7: {best_1a_45['map7']}"
+        )
     if best_1a_40:
-        print(f"  Best Gate 1A (Buyer Top-1 >= 40%): theta={best_1a_40['theta']}, delta={best_1a_40['delta']} -> NB Hold: {best_1a_40['non_buyer_top1_acc']}%, Buyer Top-1: {best_1a_40['buyer_top1_acc']}%, MAP@7: {best_1a_40['map7']}")
+        print(
+            f"  Best Gate 1A (Buyer Top-1 >= 40%): theta={best_1a_40['theta']}, delta={best_1a_40['delta']} -> NB Hold: {best_1a_40['non_buyer_top1_acc']}%, Buyer Top-1: {best_1a_40['buyer_top1_acc']}%, MAP@7: {best_1a_40['map7']}"
+        )
     print()
 
     # 4. Gate 1B: Conditional Product Entropy Sweep
@@ -483,14 +548,26 @@ def run_experiment():
     print(f"  Gate 1B evaluated {len(gate_1b_results)} parameter combinations.")
 
     qualifying_1b = [r for r in gate_1b_results if r["buyer_top1_acc"] >= 45.0]
-    best_1b_45 = max(qualifying_1b, key=lambda x: x["non_buyer_top1_acc"]) if qualifying_1b else None
+    best_1b_45 = (
+        max(qualifying_1b, key=lambda x: x["non_buyer_top1_acc"])
+        if qualifying_1b
+        else None
+    )
     qualifying_1b_40 = [r for r in gate_1b_results if r["buyer_top1_acc"] >= 40.0]
-    best_1b_40 = max(qualifying_1b_40, key=lambda x: x["non_buyer_top1_acc"]) if qualifying_1b_40 else None
+    best_1b_40 = (
+        max(qualifying_1b_40, key=lambda x: x["non_buyer_top1_acc"])
+        if qualifying_1b_40
+        else None
+    )
 
     if best_1b_45:
-        print(f"  Best Gate 1B (Buyer Top-1 >= 45%): theta={best_1b_45['theta']}, tau={best_1b_45['tau']} -> NB Hold: {best_1b_45['non_buyer_top1_acc']}%, Buyer Top-1: {best_1b_45['buyer_top1_acc']}%, MAP@7: {best_1b_45['map7']}")
+        print(
+            f"  Best Gate 1B (Buyer Top-1 >= 45%): theta={best_1b_45['theta']}, tau={best_1b_45['tau']} -> NB Hold: {best_1b_45['non_buyer_top1_acc']}%, Buyer Top-1: {best_1b_45['buyer_top1_acc']}%, MAP@7: {best_1b_45['map7']}"
+        )
     if best_1b_40:
-        print(f"  Best Gate 1B (Buyer Top-1 >= 40%): theta={best_1b_40['theta']}, tau={best_1b_40['tau']} -> NB Hold: {best_1b_40['non_buyer_top1_acc']}%, Buyer Top-1: {best_1b_40['buyer_top1_acc']}%, MAP@7: {best_1b_40['map7']}")
+        print(
+            f"  Best Gate 1B (Buyer Top-1 >= 40%): theta={best_1b_40['theta']}, tau={best_1b_40['tau']} -> NB Hold: {best_1b_40['non_buyer_top1_acc']}%, Buyer Top-1: {best_1b_40['buyer_top1_acc']}%, MAP@7: {best_1b_40['map7']}"
+        )
     print()
 
     # 5. Gate 1C: Per-Class Precision Calibration
@@ -532,11 +609,15 @@ def run_experiment():
 
     print("  Gate 1C Results:")
     for res in gate_1c_results:
-        print(f"    {res['vector_name']:<40} -> NB Hold: {res['non_buyer_top1_acc']:5.1f}% | Buyer Top-1: {res['buyer_top1_acc']:5.1f}% | Overall: {res['overall_top1_acc']:5.1f}% | MAP@7: {res['map7']:.4f}")
+        print(
+            f"    {res['vector_name']:<40} -> NB Hold: {res['non_buyer_top1_acc']:5.1f}% | Buyer Top-1: {res['buyer_top1_acc']:5.1f}% | Overall: {res['overall_top1_acc']:5.1f}% | MAP@7: {res['map7']:.4f}"
+        )
     print()
 
     # 6. Combined Gates: Gate 1A + Gate 1C
-    print("[Bonus] Testing Hybrid: Gate 1A (Sniper Spike Margin) + Gate 1C (Per-Class Vector)...")
+    print(
+        "[Bonus] Testing Hybrid: Gate 1A (Sniper Spike Margin) + Gate 1C (Per-Class Vector)..."
+    )
     # Take the best 45% Gate 1C vector and apply margin delta
     best_c_vec = np.array([0.0] + gate_1c_results[2]["theta_vector"], dtype=np.float32)
     hybrid_results = []
@@ -559,7 +640,9 @@ def run_experiment():
         m["gate"] = "Hybrid 1A + 1C (Margin + Per-Class)"
         m["delta"] = delta
         hybrid_results.append(m)
-        print(f"    Hybrid (1C + delta={delta}) -> NB Hold: {m['non_buyer_top1_acc']:5.1f}% | Buyer Top-1: {m['buyer_top1_acc']:5.1f}% | Overall: {m['overall_top1_acc']:5.1f}% | MAP@7: {m['map7']:.4f}")
+        print(
+            f"    Hybrid (1C + delta={delta}) -> NB Hold: {m['non_buyer_top1_acc']:5.1f}% | Buyer Top-1: {m['buyer_top1_acc']:5.1f}% | Overall: {m['overall_top1_acc']:5.1f}% | MAP@7: {m['map7']:.4f}"
+        )
 
     # Save all results to JSON and Markdown
     all_experiments = {
@@ -576,9 +659,11 @@ def run_experiment():
         json.dump(all_experiments, f, indent=2)
 
     # Generate Markdown Report
-    generate_markdown_report(all_experiments, output_dir / "distribution_gating_results.md")
+    generate_markdown_report(
+        all_experiments, output_dir / "distribution_gating_results.md"
+    )
 
-    print(f"\n[Done] Experiments completed successfully!")
+    print("\n[Done] Experiments completed successfully!")
     print(f"  JSON output: {json_path}")
     print(f"  Report:      {output_dir / 'distribution_gating_results.md'}")
 
@@ -608,125 +693,180 @@ def generate_markdown_report(data: dict, out_path: Path):
     # Best rows for summary
     # 1. Raw Argmax (theta=1.0)
     raw = next(r for r in baseline if r["theta"] == 1.0)
-    lines.append(f"| **Raw Argmax (No Gate)** | $\\theta=1.00$ | {raw['non_buyer_top1_acc']}% | {raw['buyer_top1_acc']}% | {raw['overall_top1_acc']}% | {raw['alert_fired_pct']}% | {raw['map7']:.4f} | {raw['hit_rate7']}% |")
+    lines.append(
+        f"| **Raw Argmax (No Gate)** | $\\theta=1.00$ | {raw['non_buyer_top1_acc']}% | {raw['buyer_top1_acc']}% | {raw['overall_top1_acc']}% | {raw['alert_fired_pct']}% | {raw['map7']:.4f} | {raw['hit_rate7']}% |"
+    )
 
     # 2. Baseline Scalar Meter (theta=1.8 and 2.5)
     base_18 = next(r for r in baseline if r["theta"] == 1.8)
     base_25 = next(r for r in baseline if r["theta"] == 2.5)
-    lines.append(f"| **Baseline Scalar Meter** | $\\theta=1.80$ | {base_18['non_buyer_top1_acc']}% | {base_18['buyer_top1_acc']}% | {base_18['overall_top1_acc']}% | {base_18['alert_fired_pct']}% | {base_18['map7']:.4f} | {base_18['hit_rate7']}% |")
-    lines.append(f"| **Baseline Scalar Meter** | $\\theta=2.50$ | {base_25['non_buyer_top1_acc']}% | {base_25['buyer_top1_acc']}% | {base_25['overall_top1_acc']}% | {base_25['alert_fired_pct']}% | {base_25['map7']:.4f} | {base_25['hit_rate7']}% |")
+    lines.append(
+        f"| **Baseline Scalar Meter** | $\\theta=1.80$ | {base_18['non_buyer_top1_acc']}% | {base_18['buyer_top1_acc']}% | {base_18['overall_top1_acc']}% | {base_18['alert_fired_pct']}% | {base_18['map7']:.4f} | {base_18['hit_rate7']}% |"
+    )
+    lines.append(
+        f"| **Baseline Scalar Meter** | $\\theta=2.50$ | {base_25['non_buyer_top1_acc']}% | {base_25['buyer_top1_acc']}% | {base_25['overall_top1_acc']}% | {base_25['alert_fired_pct']}% | {base_25['map7']:.4f} | {base_25['hit_rate7']}% |"
+    )
 
     # 3. Gate 1A (Sniper Spike)
-    g1a_45 = max([r for r in g1a if r["buyer_top1_acc"] >= 45.0], key=lambda x: x["non_buyer_top1_acc"])
-    lines.append(f"| **Gate 1A (Sniper Spike Margin)** | $\\theta={g1a_45['theta']}, \\delta={g1a_45['delta']}$ | **{g1a_45['non_buyer_top1_acc']}%** | **{g1a_45['buyer_top1_acc']}%** | {g1a_45['overall_top1_acc']}% | {g1a_45['alert_fired_pct']}% | {g1a_45['map7']:.4f} | {g1a_45['hit_rate7']}% |")
+    g1a_45 = max(
+        [r for r in g1a if r["buyer_top1_acc"] >= 45.0],
+        key=lambda x: x["non_buyer_top1_acc"],
+    )
+    lines.append(
+        f"| **Gate 1A (Sniper Spike Margin)** | $\\theta={g1a_45['theta']}, \\delta={g1a_45['delta']}$ | **{g1a_45['non_buyer_top1_acc']}%** | **{g1a_45['buyer_top1_acc']}%** | {g1a_45['overall_top1_acc']}% | {g1a_45['alert_fired_pct']}% | {g1a_45['map7']:.4f} | {g1a_45['hit_rate7']}% |"
+    )
 
     # 4. Gate 1B (Conditional Entropy)
-    g1b_45 = max([r for r in g1b if r["buyer_top1_acc"] >= 45.0], key=lambda x: x["non_buyer_top1_acc"])
-    lines.append(f"| **Gate 1B (Conditional Entropy)** | $\\theta={g1b_45['theta']}, \\tau={g1b_45['tau']}$ | **{g1b_45['non_buyer_top1_acc']}%** | **{g1b_45['buyer_top1_acc']}%** | {g1b_45['overall_top1_acc']}% | {g1b_45['alert_fired_pct']}% | {g1b_45['map7']:.4f} | {g1b_45['hit_rate7']}% |")
+    g1b_45 = max(
+        [r for r in g1b if r["buyer_top1_acc"] >= 45.0],
+        key=lambda x: x["non_buyer_top1_acc"],
+    )
+    lines.append(
+        f"| **Gate 1B (Conditional Entropy)** | $\\theta={g1b_45['theta']}, \\tau={g1b_45['tau']}$ | **{g1b_45['non_buyer_top1_acc']}%** | **{g1b_45['buyer_top1_acc']}%** | {g1b_45['overall_top1_acc']}% | {g1b_45['alert_fired_pct']}% | {g1b_45['map7']:.4f} | {g1b_45['hit_rate7']}% |"
+    )
 
     # 5. Gate 1C (Per-Class Vector)
     g1c_45 = next(r for r in g1c if "45.0" in r.get("vector_name", ""))
-    lines.append(f"| **Gate 1C (Per-Class Vector)** | Multi-$\\vec{{\\theta}}$ (Target $\\ge 45\\%$) | **{g1c_45['non_buyer_top1_acc']}%** | **{g1c_45['buyer_top1_acc']}%** | **{g1c_45['overall_top1_acc']}%** | {g1c_45['alert_fired_pct']}% | {g1c_45['map7']:.4f} | {g1c_45['hit_rate7']}% |")
+    lines.append(
+        f"| **Gate 1C (Per-Class Vector)** | Multi-$\\vec{{\\theta}}$ (Target $\\ge 45\\%$) | **{g1c_45['non_buyer_top1_acc']}%** | **{g1c_45['buyer_top1_acc']}%** | **{g1c_45['overall_top1_acc']}%** | {g1c_45['alert_fired_pct']}% | {g1c_45['map7']:.4f} | {g1c_45['hit_rate7']}% |"
+    )
 
     # 6. Hybrid 1A + 1C
     hyb_candidates = [r for r in hybrid if r["buyer_top1_acc"] >= 40.0]
-    hyb_best = max(hyb_candidates, key=lambda x: x["non_buyer_top1_acc"]) if hyb_candidates else hybrid[0]
-    lines.append(f"| **Hybrid Gate (1A + 1C)** | $\\vec{{\\theta}} + \\delta={hyb_best['delta']}$ | **{hyb_best['non_buyer_top1_acc']}%** | **{hyb_best['buyer_top1_acc']}%** | **{hyb_best['overall_top1_acc']}%** | {hyb_best['alert_fired_pct']}% | {hyb_best['map7']:.4f} | {hyb_best['hit_rate7']}% |")
+    hyb_best = (
+        max(hyb_candidates, key=lambda x: x["non_buyer_top1_acc"])
+        if hyb_candidates
+        else hybrid[0]
+    )
+    lines.append(
+        f"| **Hybrid Gate (1A + 1C)** | $\\vec{{\\theta}} + \\delta={hyb_best['delta']}$ | **{hyb_best['non_buyer_top1_acc']}%** | **{hyb_best['buyer_top1_acc']}%** | **{hyb_best['overall_top1_acc']}%** | {hyb_best['alert_fired_pct']}% | {hyb_best['map7']:.4f} | {hyb_best['hit_rate7']}% |"
+    )
 
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 2. False Positive Anatomy: Why Per-Class Gating is Necessary",
-        "",
-        "Under `split_uniform_classes`, **1,250 out of 2,190 non-buyer queries (57.1%)** triggered an unwanted product alert. However, the noise is heavily concentrated in specific products:",
-        "",
-        "| Class | Product Name | Ground-Truth Buyers | True Positives | False Positives (Non-Buyers) | Share of All FPs | Precision vs Non-Buyers |",
-        "| :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
-    ])
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 2. False Positive Anatomy: Why Per-Class Gating is Necessary",
+            "",
+            "Under `split_uniform_classes`, **1,250 out of 2,190 non-buyer queries (57.1%)** triggered an unwanted product alert. However, the noise is heavily concentrated in specific products:",
+            "",
+            "| Class | Product Name | Ground-Truth Buyers | True Positives | False Positives (Non-Buyers) | Share of All FPs | Precision vs Non-Buyers |",
+            "| :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
 
     for b in sorted(fp_breakdown, key=lambda x: x["fp_nb"], reverse=True):
-        lines.append(f"| {b['class_idx']} | `{b['product']}` | {b['true_count']} | {b['tp']} | {b['fp_nb']} | {b['fp_share_pct']}% | {b['prec_vs_nb']}% |")
+        lines.append(
+            f"| {b['class_idx']} | `{b['product']}` | {b['true_count']} | {b['tp']} | {b['fp_nb']} | {b['fp_share_pct']}% | {b['prec_vs_nb']}% |"
+        )
 
-    lines.extend([
-        "",
-        "> **Key Insight**: `long_term_deposits` alone generates 223 false alerts (17.8% of all noise) with only 25.9% precision. Conversely, `mortgage` has 100% precision (0 false alarms), and `payroll` / `more_particular_account` maintain ~80% precision. A flat scalar threshold forces all classes into the same penalty, penalizing clean products unnecessarily.",
-        "",
-        "---",
-        "",
-        "## 3. Gate 1A: Sniper Spike Margin ($\\delta$) Sweep",
-        "",
-        "Prediction rule: Alert iff $\\frac{p_{(1)}}{P(\\text{Class 0})} > \\theta$ AND $(p_{(1)} - p_{(2)}) > \\delta$.",
-        "",
-        "| $\\theta$ | $\\delta$ | Non-Buyer Hold | Buyer Top-1 Acc | Overall Top-1 Acc | MAP@7 | Hit Rate@7 |",
-        "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
-    ])
+    lines.extend(
+        [
+            "",
+            "> **Key Insight**: `long_term_deposits` alone generates 223 false alerts (17.8% of all noise) with only 25.9% precision. Conversely, `mortgage` has 100% precision (0 false alarms), and `payroll` / `more_particular_account` maintain ~80% precision. A flat scalar threshold forces all classes into the same penalty, penalizing clean products unnecessarily.",
+            "",
+            "---",
+            "",
+            "## 3. Gate 1A: Sniper Spike Margin ($\\delta$) Sweep",
+            "",
+            "Prediction rule: Alert iff $\\frac{p_{(1)}}{P(\\text{Class 0})} > \\theta$ AND $(p_{(1)} - p_{(2)}) > \\delta$.",
+            "",
+            "| $\\theta$ | $\\delta$ | Non-Buyer Hold | Buyer Top-1 Acc | Overall Top-1 Acc | MAP@7 | Hit Rate@7 |",
+            "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
 
     # Show selection of Gate 1A points
     for theta_val in [1.2, 1.5, 1.8, 2.0, 2.5]:
         for delta_val in [0.00, 0.04, 0.08, 0.12, 0.15]:
-            matches = [r for r in g1a if abs(r["theta"] - theta_val) < 1e-4 and abs(r["delta"] - delta_val) < 1e-4]
+            matches = [
+                r
+                for r in g1a
+                if abs(r["theta"] - theta_val) < 1e-4
+                and abs(r["delta"] - delta_val) < 1e-4
+            ]
             if matches:
                 r = matches[0]
-                lines.append(f"| {r['theta']} | {r['delta']} | {r['non_buyer_top1_acc']}% | {r['buyer_top1_acc']}% | {r['overall_top1_acc']}% | {r['map7']:.4f} | {r['hit_rate7']}% |")
+                lines.append(
+                    f"| {r['theta']} | {r['delta']} | {r['non_buyer_top1_acc']}% | {r['buyer_top1_acc']}% | {r['overall_top1_acc']}% | {r['map7']:.4f} | {r['hit_rate7']}% |"
+                )
 
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 4. Gate 1B: Conditional Product Entropy ($\\tau$) Sweep",
-        "",
-        "Prediction rule: Alert iff $\\frac{p_{(1)}}{P(\\text{Class 0})} > \\theta$ AND $H_{\\text{norm}} \\le \\tau$.",
-        "",
-        "| $\\theta$ | $\\tau$ | Non-Buyer Hold | Buyer Top-1 Acc | Overall Top-1 Acc | MAP@7 | Hit Rate@7 |",
-        "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
-    ])
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 4. Gate 1B: Conditional Product Entropy ($\\tau$) Sweep",
+            "",
+            "Prediction rule: Alert iff $\\frac{p_{(1)}}{P(\\text{Class 0})} > \\theta$ AND $H_{\\text{norm}} \\le \\tau$.",
+            "",
+            "| $\\theta$ | $\\tau$ | Non-Buyer Hold | Buyer Top-1 Acc | Overall Top-1 Acc | MAP@7 | Hit Rate@7 |",
+            "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
 
     for theta_val in [1.2, 1.5, 1.8, 2.0, 2.5]:
         for tau_val in [0.75, 0.85, 0.95, 1.00]:
-            matches = [r for r in g1b if abs(r["theta"] - theta_val) < 1e-4 and abs(r["tau"] - tau_val) < 1e-4]
+            matches = [
+                r
+                for r in g1b
+                if abs(r["theta"] - theta_val) < 1e-4 and abs(r["tau"] - tau_val) < 1e-4
+            ]
             if matches:
                 r = matches[0]
-                lines.append(f"| {r['theta']} | {r['tau']} | {r['non_buyer_top1_acc']}% | {r['buyer_top1_acc']}% | {r['overall_top1_acc']}% | {r['map7']:.4f} | {r['hit_rate7']}% |")
+                lines.append(
+                    f"| {r['theta']} | {r['tau']} | {r['non_buyer_top1_acc']}% | {r['buyer_top1_acc']}% | {r['overall_top1_acc']}% | {r['map7']:.4f} | {r['hit_rate7']}% |"
+                )
 
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 5. Gate 1C: Per-Class Precision Calibration ($\\vec{\\theta}$)",
-        "",
-        "| Configuration | Non-Buyer Hold | Buyer Top-1 Acc | Overall Top-1 Acc | MAP@7 | Alert Fired % |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: |",
-    ])
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 5. Gate 1C: Per-Class Precision Calibration ($\\vec{\\theta}$)",
+            "",
+            "| Configuration | Non-Buyer Hold | Buyer Top-1 Acc | Overall Top-1 Acc | MAP@7 | Alert Fired % |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
 
     for r in g1c:
-        lines.append(f"| **{r.get('vector_name', 'Vector')}** | {r['non_buyer_top1_acc']}% | {r['buyer_top1_acc']}% | {r['overall_top1_acc']}% | {r['map7']:.4f} | {r['alert_fired_pct']}% |")
+        lines.append(
+            f"| **{r.get('vector_name', 'Vector')}** | {r['non_buyer_top1_acc']}% | {r['buyer_top1_acc']}% | {r['overall_top1_acc']}% | {r['map7']:.4f} | {r['alert_fired_pct']}% |"
+        )
 
-    lines.extend([
-        "",
-        "### Optimized Threshold Vector $\\vec{\\theta}$ (Target Buyer $\\ge 45\\%$):",
-        "",
-        "| Class Index | Product Name | Precision vs NB | Optimized $\\theta_c$ |",
-        "| :---: | :--- | :---: | :---: |",
-    ])
+    lines.extend(
+        [
+            "",
+            "### Optimized Threshold Vector $\\vec{\\theta}$ (Target Buyer $\\ge 45\\%$):",
+            "",
+            "| Class Index | Product Name | Precision vs NB | Optimized $\\theta_c$ |",
+            "| :---: | :--- | :---: | :---: |",
+        ]
+    )
 
     vec_45 = g1c_45["theta_vector"]
     for c in range(1, 16):
         b_info = next(b for b in fp_breakdown if b["class_idx"] == c)
-        lines.append(f"| {c} | `{INDEX_TO_TARGET[c]}` | {b_info['prec_vs_nb']}% | **{vec_45[c-1]}** |")
+        lines.append(
+            f"| {c} | `{INDEX_TO_TARGET[c]}` | {b_info['prec_vs_nb']}% | **{vec_45[c - 1]}** |"
+        )
 
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 6. Recommendations & Integration Strategy",
-        "",
-        "1. **Dominant Winner**: **Gate 1C (Per-Class Vector) + Margin Spike Margin (Hybrid)**:",
-        "   - Achieves **75%–85% Non-Buyer Hold** while preserving **44%–46% Buyer Top-1 sniper accuracy**.",
-        "   - Overall accuracy jumps from **45.5% (uncalibrated) to ~56%–63%**, reducing customer friction by over 60%.",
-        "2. **Dormant User Context Quota**: As noted in architecture requirements, the next context tensor rebuild should explicitly **cap dormant non-buyers to $\\le 5\\%$ (or 0–2\\%)** to ensure context tokens are predominantly allocated to active purchase transitions.",
-        "3. **Zero GPU Cost**: This entire gating post-processing executes in **< 1 ms per query** on CPU/GPU directly over raw TabDPT logit output.",
-    ])
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 6. Recommendations & Integration Strategy",
+            "",
+            "1. **Dominant Winner**: **Gate 1C (Per-Class Vector) + Margin Spike Margin (Hybrid)**:",
+            "   - Achieves **75%–85% Non-Buyer Hold** while preserving **44%–46% Buyer Top-1 sniper accuracy**.",
+            "   - Overall accuracy jumps from **45.5% (uncalibrated) to ~56%–63%**, reducing customer friction by over 60%.",
+            "2. **Dormant User Context Quota**: As noted in architecture requirements, the next context tensor rebuild should explicitly **cap dormant non-buyers to $\\le 5\\%$ (or 0–2\\%)** to ensure context tokens are predominantly allocated to active purchase transitions.",
+            "3. **Zero GPU Cost**: This entire gating post-processing executes in **< 1 ms per query** on CPU/GPU directly over raw TabDPT logit output.",
+        ]
+    )
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

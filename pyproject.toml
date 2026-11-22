@@ -1,5 +1,8 @@
 [tool.ruff]
-extend-exclude = ["src/TabDPT-inference", "src/benchmark_model/run_benchmark.py"]
+extend-exclude = [
+    "src/TabDPT-inference",
+    "docs/pr_kv_cache",
+]
 
 [tool.pytest.ini_options]
 pythonpath = [".", "src/TabDPT-inference/src"]

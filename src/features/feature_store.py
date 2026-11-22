@@ -60,7 +60,9 @@ def deserialize_vector(raw_str: str) -> np.ndarray:
     return vector.reshape(1, 1, 128)
 
 
-def _compute_fallback_with_polars(customer_id: str) -> tuple[np.ndarray, list[str], dict[str, Any]]:
+def _compute_fallback_with_polars(
+    customer_id: str,
+) -> tuple[np.ndarray, list[str], dict[str, Any]]:
     """
     On-demand fallback: hydratres customer data from Parquet using Polars,
     engineers 80 features, encodes, normalizes, and zero-pads to 128 dimensions.
@@ -111,7 +113,9 @@ class RedisFeatureStore:
             return vector, held_products, metadata
 
         if not enable_fallback:
-            raise KeyError(f"Customer '{customer_id}' features not found in Redis Feature Store.")
+            raise KeyError(
+                f"Customer '{customer_id}' features not found in Redis Feature Store."
+            )
 
         # Execute fallback computation via Polars
         logger.info(

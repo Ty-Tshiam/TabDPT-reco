@@ -25,7 +25,9 @@ def test_telemetry_action_rates():
         {"is_active_trigger": "false", "action": "card_payment"},
     ]
     active_count = sum(
-        1 for r in sample_records if r.get("is_active_trigger") in ("true", True, "True")
+        1
+        for r in sample_records
+        if r.get("is_active_trigger") in ("true", True, "True")
     )
     active_pct = (active_count / len(sample_records)) * 100.0
     silent_pct = 100.0 - active_pct
@@ -50,7 +52,9 @@ def test_empty_stream_handling():
 def test_publish_reco_tracks_silent_and_active_events():
     """Verify that publish_reco records both active push alerts and silent decisions in the stream."""
     import json
+
     import fakeredis
+
     from src.streaming.event_processor import STREAM_RECOMMENDATIONS, publish_reco
 
     server = fakeredis.FakeServer()
@@ -109,4 +113,3 @@ def test_publish_reco_tracks_silent_and_active_events():
     assert cust_to_active["1001"] == "true"
     assert cust_to_active["1002"] == "false"
     assert cust_to_active["1003"] == "false"
-

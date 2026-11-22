@@ -475,7 +475,9 @@ def format_predictions(probs, held):
 if __name__ == "__main__":
     start_time = time.time()
     customer_id = dummy_data["customer_id"]
-    print(f"[Inference] Fetching features from Redis Feature Store for customer: {customer_id}...")
+    print(
+        f"[Inference] Fetching features from Redis Feature Store for customer: {customer_id}..."
+    )
     from src.features.feature_store import RedisFeatureStore
 
     fs = RedisFeatureStore(redis_client=get_redis_client())

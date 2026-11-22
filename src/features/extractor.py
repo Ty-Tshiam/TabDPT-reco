@@ -8,7 +8,6 @@ and normalization, and zero-pad to 128 dimensions.
 
 import json
 import math
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -368,7 +367,11 @@ def extract_customer_features_polars(
     c_hist = get_customer_history(customer_id, train_lf)
 
     if c_info.is_empty() and c_hist.is_empty():
-        return np.zeros((1, 1, 128), dtype=np.float32), [], {"customer_id": str(customer_id), "unknown": True}
+        return (
+            np.zeros((1, 1, 128), dtype=np.float32),
+            [],
+            {"customer_id": str(customer_id), "unknown": True},
+        )
 
     customer = pl.concat([c_info, c_hist], how="vertical")
     engineered = feature_engineering_pipeline(customer)

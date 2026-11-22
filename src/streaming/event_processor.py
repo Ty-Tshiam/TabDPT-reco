@@ -11,10 +11,7 @@ Executes the validated 3-Stage Cascaded Architecture:
    - Live Predictor (gamma=0.30): Fires live customer push notifications (91.0% hold safety, 0.8198 Alert MAP@7).
 """
 
-import datetime
 import json
-import math
-import os
 import sys
 import time
 from pathlib import Path
@@ -22,8 +19,8 @@ from typing import Any
 
 import joblib
 import numpy as np
-import polars as pl
 import torch
+
 try:
     import tritonclient.grpc as grpcclient
 except ImportError:
@@ -41,25 +38,16 @@ if tabdpt_src.exists() and str(tabdpt_src) not in sys.path:
 try:
     from src.config import (
         ACTION_RELEVANCE_MATRIX,
-        ALL_24_PRODUCTS,
-        CATEGORICAL_MAPPINGS_JSON,
-        CLEAN_TEST_PARQUET,
-        CLEAN_TRAIN_PARQUET,
         CONSUMER_GROUP,
         CONTEXT_TENSOR_PATH,
-        CORE_7_PRODUCTS,
-        CORE_10_PRODUCTS,
         INDEX_TO_TARGET,
         KV_CACHE,
         LGBM_GATEKEEPER_PATH,
         LGBM_GATEKEEPER_TXT,
-        NORMALIZATION_STATS_JSON,
         RECS_TTL_SECONDS,
-        SELECTED_15_TARGETS,
         STREAM_CUSTOMER_EVENTS,
         STREAM_RECOMMENDATIONS,
         TARGET_TO_INDEX,
-        TEST_TARGETS_PARQUET,
         TRITON_GRPC_URL,
         TRITON_MODEL_NAME,
         Y_TENSOR_PATH,
@@ -69,25 +57,16 @@ try:
 except ImportError:
     from config import (
         ACTION_RELEVANCE_MATRIX,
-        ALL_24_PRODUCTS,
-        CATEGORICAL_MAPPINGS_JSON,
-        CLEAN_TEST_PARQUET,
-        CLEAN_TRAIN_PARQUET,
         CONSUMER_GROUP,
         CONTEXT_TENSOR_PATH,
-        CORE_7_PRODUCTS,
-        CORE_10_PRODUCTS,
         INDEX_TO_TARGET,
         KV_CACHE,
         LGBM_GATEKEEPER_PATH,
         LGBM_GATEKEEPER_TXT,
-        NORMALIZATION_STATS_JSON,
         RECS_TTL_SECONDS,
-        SELECTED_15_TARGETS,
         STREAM_CUSTOMER_EVENTS,
         STREAM_RECOMMENDATIONS,
         TARGET_TO_INDEX,
-        TEST_TARGETS_PARQUET,
         TRITON_GRPC_URL,
         TRITON_MODEL_NAME,
         Y_TENSOR_PATH,
@@ -99,11 +78,17 @@ except ImportError:
 # Production Thresholds & Constants (Validated on May 2016 Holdout)
 # ==============================================================================
 # Noisy sink classes identified in Experiment 1
-NOISY_SINKS = {1, 7, 9, 14, 15}  # current_account, particular_plus, funds, long_term_deposits, taxes
-GAMMA_CACHE = 0.20               # Cache Predictor: Wake up GPU & allow silent caching (54.3% Sniper)
-GAMMA_LIVE  = 0.30               # Live Predictor: Allow live push alerts (91.0% Non-Buyer Hold)
-THETA_NOISY = 6.0                # Odds-Ratio Calibration (ORC) Gate threshold for noisy sinks
-THETA_CLEAN = 1.8                # Odds-Ratio Calibration (ORC) Gate threshold for clean snipers
+NOISY_SINKS = {
+    1,
+    7,
+    9,
+    14,
+    15,
+}  # current_account, particular_plus, funds, long_term_deposits, taxes
+GAMMA_CACHE = 0.20  # Cache Predictor: Wake up GPU & allow silent caching (54.3% Sniper)
+GAMMA_LIVE = 0.30  # Live Predictor: Allow live push alerts (91.0% Non-Buyer Hold)
+THETA_NOISY = 6.0  # Odds-Ratio Calibration (ORC) Gate threshold for noisy sinks
+THETA_CLEAN = 1.8  # Odds-Ratio Calibration (ORC) Gate threshold for clean snipers
 
 
 # ==============================================================================
@@ -137,23 +122,6 @@ def product_relavance(reco: str, action: str) -> bool:
     """Checks whether candidate recommendation is relevant to the real-time customer event."""
     return reco in ACTION_RELEVANCE_MATRIX.get(action, [])
 
-def format_predictions(probs, held):
-    if isinstance(probs, np.ndarray):
-        probs = torch.from_numpy(probs)
-    probs = probs.squeeze()  # ensure shape is (16,)
-
-    print(f"[Worker] Softmaxxed {probs}")
-
-    pred_class = probs.argmax().item()
-    print(f"[Worker] Predicted Class: {pred_class} ({classes[pred_class]})")
-
-    _vals, ind = torch.sort(probs, descending=True)
-    print(f"[Worker] Sorted indices : {ind.tolist()}")
-    sorted_probs = [classes[i] for i in ind.tolist()]
-    recos = filter_valid_recommendations(sorted_probs, held, 7)
-    print(f"[Worker] Filtered recommendations : {recos}")
-    print(f"[Worker] The customer should buy this product : {recos[0]}")
-    return recos
 
 # ==============================================================================
 # Stage 1: CPU LightGBM Gatekeeper Loader & Predictor
@@ -168,6 +136,7 @@ def load_lgbm_gatekeeper(model_path: Path = LGBM_GATEKEEPER_PATH):
     if txt_path.exists():
         print(f"[Worker] Loading LightGBM Booster from {txt_path}...")
         import lightgbm as lgb
+
         return lgb.Booster(model_file=str(txt_path))
     raise FileNotFoundError(
         f"Stage 1 LightGBM gatekeeper artifact not found at {p} or {txt_path}. "
@@ -227,7 +196,7 @@ class TabDPTEngine:
                     print(f"[TabDPT] Connected to live Triton Server at {triton_url}")
                     self.triton_client = tc
                     return
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - Triton probe is best-effort
                 print(f"[TabDPT] Triton Server not available at {triton_url} ({e}).")
 
         # Initialize in-process TabDPT engine
@@ -243,7 +212,9 @@ class TabDPTEngine:
                 str(KV_CACHE), map_location=self.device
             )
         else:
-            print(f"[TabDPT] Computing in-memory KV-cache from {CONTEXT_TENSOR_PATH}...")
+            print(
+                f"[TabDPT] Computing in-memory KV-cache from {CONTEXT_TENSOR_PATH}..."
+            )
             x_ctx = torch.load(CONTEXT_TENSOR_PATH, map_location=self.device).to(
                 dtype=self.dtype
             )
@@ -255,11 +226,13 @@ class TabDPTEngine:
             if y_ctx.ndim == 1:
                 y_ctx = y_ctx.unsqueeze(0)
             with torch.no_grad():
-                self.kv_cache, self.n_ctx, self.cache_stats = self.in_process_model.encode_context(
-                    x_ctx, y_ctx, is_cls=True
+                self.kv_cache, self.n_ctx, self.cache_stats = (
+                    self.in_process_model.encode_context(x_ctx, y_ctx, is_cls=True)
                 )
 
-        print(f"[TabDPT] Engine resident in memory (n_ctx={self.n_ctx}). Ready for inference.")
+        print(
+            f"[TabDPT] Engine resident in memory (n_ctx={self.n_ctx}). Ready for inference."
+        )
 
     def predict_proba(self, query_128d: np.ndarray) -> np.ndarray:
         """
@@ -350,9 +323,7 @@ def process_customer_event(
         for idx in sorted_class_indices
         if INDEX_TO_TARGET.get(idx) not in held_set
     ][:7]
-    top_7_indices = [
-        TARGET_TO_INDEX[p] for p in top_7_products if p in TARGET_TO_INDEX
-    ]
+    top_7_indices = [TARGET_TO_INDEX[p] for p in top_7_products if p in TARGET_TO_INDEX]
 
     # Primary candidate product (Class 1..15)
     cand_prod = int(np.argmax(prod_probs) + 1)
@@ -396,7 +367,9 @@ def process_customer_event(
         "gpu_skipped": False,
         "p_buy": p_buy,
         "odds_ratio": odds_ratio,
-        "regime": "candidate_c_live_push" if is_live_alert else "candidate_a_silent_cache",
+        "regime": "candidate_c_live_push"
+        if is_live_alert
+        else "candidate_a_silent_cache",
     }
 
 
@@ -454,7 +427,9 @@ def run_event_processor():
     print("[Worker] Initializing Stage 2 GPU TabDPT Engine...")
     tabdpt_engine = TabDPTEngine()
 
-    print(f"[Worker] Listening for events on {STREAM_CUSTOMER_EVENTS} (Group: {CONSUMER_GROUP})...\n")
+    print(
+        f"[Worker] Listening for events on {STREAM_CUSTOMER_EVENTS} (Group: {CONSUMER_GROUP})...\n"
+    )
 
     while True:
         try:
@@ -471,13 +446,14 @@ def run_event_processor():
                     for msg_id, payload in messages:
                         customer_id = payload.get("customer_id")
                         action = payload.get("action", "unknown")
-                        timestamp = payload.get("timestamp")
 
-                        print(f"[Worker] Event received [{msg_id}]: customer={customer_id}, action={action}")
+                        print(
+                            f"[Worker] Event received [{msg_id}]: customer={customer_id}, action={action}"
+                        )
 
                         # 1. Fetch features from Redis Feature Store
                         t_feat = time.time()
-                        x_qry, held, metadata = feature_store.get_customer_features(
+                        x_qry, held, _metadata = feature_store.get_customer_features(
                             customer_id, enable_fallback=True
                         )
                         feat_time_ms = (time.time() - t_feat) * 1000
@@ -504,7 +480,9 @@ def run_event_processor():
                             "prediction": str(result["prediction"]),
                             "top_product": str(result["predicted_product"]),
                             "recommendations": json.dumps(result["top_7_products"]),
-                            "is_active_trigger": str(result["is_active_trigger"]).lower(),
+                            "is_active_trigger": str(
+                                result["is_active_trigger"]
+                            ).lower(),
                             "gpu_skipped": str(result["gpu_skipped"]).lower(),
                             "p_buy": f"{result['p_buy']:.4f}",
                             "odds_ratio": f"{result['odds_ratio']:.4f}",
@@ -515,12 +493,16 @@ def run_event_processor():
                         publish_reco(stream_payload, r_client=r)
 
                         # 4. Update held products if an acquisition event occurred
-                        if action in ("claim_offer", "product_acquired"):
-                            if result["predicted_product"] != "do_nothing":
-                                updated_held = feature_store.update_held_products(
-                                    customer_id, result["predicted_product"]
-                                )
-                                print(f"[Worker] Updated held products for {customer_id}: {updated_held}")
+                        if (
+                            action in ("claim_offer", "product_acquired")
+                            and result["predicted_product"] != "do_nothing"
+                        ):
+                            updated_held = feature_store.update_held_products(
+                                customer_id, result["predicted_product"]
+                            )
+                            print(
+                                f"[Worker] Updated held products for {customer_id}: {updated_held}"
+                            )
 
                         print(
                             f"[Worker] Processed event in {latency_ms:.2f}ms "

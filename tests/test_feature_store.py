@@ -10,16 +10,18 @@ Tests:
 6. TTL expiration management.
 """
 
-import json
+import fakeredis
 import numpy as np
 import pytest
-import fakeredis
 
+from src.config import FEATURES_PARQUET
 from src.features.feature_store import (
     RedisFeatureStore,
     deserialize_vector,
     serialize_vector,
 )
+
+FEATURES_AVAILABLE = any(FEATURES_PARQUET.parent.glob(FEATURES_PARQUET.name))
 
 
 @pytest.fixture
@@ -96,7 +98,9 @@ class TestFeatureStoreCRUD:
 
     def test_get_missing_customer_raises_when_fallback_disabled(self, feature_store):
         with pytest.raises(KeyError):
-            feature_store.get_customer_features("non_existent_999", enable_fallback=False)
+            feature_store.get_customer_features(
+                "non_existent_999", enable_fallback=False
+            )
 
     def test_update_held_products(self, feature_store):
         customer_id = "test_cust_002"
@@ -176,6 +180,10 @@ class TestBatchMaterialization:
         assert sample_meta["index"] == 42
 
 
+@pytest.mark.skipif(
+    not FEATURES_AVAILABLE,
+    reason="processed features parquet not available (run Stages 1-2)",
+)
 class TestFallbackBehavior:
     """Validates graceful fallback computation and auto-materialization on cache miss."""
 
@@ -199,7 +207,7 @@ class TestFallbackBehavior:
         assert feature_store.exists(target_cust) is True
 
         # Second lookup hits Redis directly
-        vec2, held2, metadata2 = feature_store.get_customer_features(
+        vec2, held2, _metadata2 = feature_store.get_customer_features(
             target_cust, enable_fallback=False
         )
         assert np.array_equal(vec, vec2)
