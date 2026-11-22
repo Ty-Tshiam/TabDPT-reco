@@ -9,7 +9,7 @@ A guide for deploying, managing, and querying the TabDPT recommendation model on
 ```mermaid
 flowchart LR
     subgraph Local_Workstation ["Local Workstation (Windows)"]
-        Client["Python Application / inference.py"]
+        Client["Python gRPC client (tritonclient)"]
         Tunnel["Local Port Forwarding: localhost:8001"]
         Client -->|gRPC Requests| Tunnel
     end
