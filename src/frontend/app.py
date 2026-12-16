@@ -1878,7 +1878,10 @@ with tab_ai:
             )
 
             reco_rows = []
-            for rank, prod_key in enumerate(recos_list[:7], 1):
+            table_recos = list(recos_list[:7])
+            if top_prod == "do_nothing" and "do_nothing" not in table_recos:
+                table_recos = ["do_nothing", *table_recos][:7]
+            for rank, prod_key in enumerate(table_recos, 1):
                 p_meta = PRODUCT_METADATA.get(
                     prod_key, {"name": prod_key, "icon": "📦", "category": "General"}
                 )
