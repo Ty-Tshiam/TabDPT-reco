@@ -245,7 +245,7 @@ class TestRecommendationFiltering:
 
 
 class TestTensorPaddingUtilities:
-    """Validate tensor padding logic matching Stage 3 tensor builder."""
+    """Validate tensor padding logic matching the context tensor builder."""
 
     def test_feature_padding_to_128_dims(self):
         batch_size = 4

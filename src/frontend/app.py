@@ -22,7 +22,6 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import streamlit as st
-import torch
 
 try:
     import tritonclient.grpc as grpcclient
@@ -34,13 +33,13 @@ except ImportError:
 from src.config import (
     CLEAN_TEST_PARQUET,
     INDEX_TO_TARGET,
-    RECS_TTL_SECONDS,
     SELECTED_15_TARGETS,
     STREAM_CUSTOMER_EVENTS,
     STREAM_RECOMMENDATIONS,
     TRITON_GRPC_URL,
     get_redis_client,
 )
+from src.features.portfolio import get_acquired_products
 
 LOGO_PATH = _repo_root / "docs" / "TYLOGO.png"
 
@@ -1005,16 +1004,17 @@ def get_redis():
 
 
 @st.cache_resource(show_spinner=False)
-def get_serving_pipeline():
+def get_gatekeeper():
     """
-    Initializes and caches the Stage 1 CPU LightGBM gatekeeper and
-    Stage 2 GPU TabDPT Engine with precomputed KV-cache.
-    """
-    from src.streaming.event_processor import TabDPTEngine, load_lgbm_gatekeeper
+    Initializes and caches the Stage 1 CPU LightGBM gatekeeper.
 
-    lgbm = load_lgbm_gatekeeper()
-    tabdpt = TabDPTEngine(prefer_triton=True)
-    return lgbm, tabdpt
+    Stage 2 (TabDPT) is owned by the cascade module: callers pass
+    ``tabdpt_model=None`` and the shared engine is created on first use, so the
+    frontend never instantiates a model of its own.
+    """
+    from src.streaming.event_processor import load_lgbm_gatekeeper
+
+    return load_lgbm_gatekeeper()
 
 
 def check_triton_status():
@@ -1042,7 +1042,7 @@ def load_customer_dossier(customer_id: str):
         if metadata.get("unknown"):
             return None
         return {"row": metadata, "held_products": held}
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back to the Parquet snapshot
         test_df = (
             pl.scan_parquet(str(CLEAN_TEST_PARQUET))
             .filter(pl.col("customer_id") == customer_id)
@@ -1069,7 +1069,9 @@ def get_cached_customer_features(customer_id: str):
 
 
 @st.cache_data(show_spinner=False)
-def run_customer_model_inference(customer_id: str, claimed_tuple: tuple = (), action: str = "query"):
+def run_customer_model_inference(
+    customer_id: str, claimed_tuple: tuple = (), action: str = "query"
+):
     """
     Executes the validated 3-Stage Cascaded Routing Architecture:
     - Stage 1: CPU LightGBM Gatekeeper (<0.002 ms)
@@ -1077,41 +1079,48 @@ def run_customer_model_inference(customer_id: str, claimed_tuple: tuple = (), ac
     - Stage 3: Dual-Predictor + Next-Best-Action Relevance Routing
     """
     from src.streaming.event_processor import (
-        GAMMA_CACHE,
-        GAMMA_LIVE,
-        NOISY_SINKS,
-        THETA_CLEAN,
-        THETA_NOISY,
         process_customer_event,
     )
 
     t_start = time.time()
-    lgbm_model, tabdpt_engine = get_serving_pipeline()
+    lgbm_model = get_gatekeeper()
     x_qry, held = get_cached_customer_features(customer_id)
     feat_time_ms = (time.time() - t_start) * 1000
 
-    # Combine static historical holdings with newly claimed demo accounts
-    all_held = list(dict.fromkeys(held + list(claimed_tuple)))
+    # Combine lag-1 holdings with session claims and the runtime acquired set.
+    # The stored feature vector / ground truth is never mutated: acquired
+    # products are excluded at inference time instead.
+    from src.features.portfolio import get_acquired_products
+
+    acquired = get_acquired_products(customer_id, r_client=get_redis())
+    acquired.update(claimed_tuple)
 
     t_cascade_start = time.time()
     res = process_customer_event(
-        features_80d=x_qry,
+        features_native=x_qry,
         action=action,
         lgbm_model=lgbm_model,
-        tabdpt_model=tabdpt_engine,
-        held_products=all_held,
+        held_products=held,
+        acquired_products=sorted(acquired),
     )
     cascade_time_ms = (time.time() - t_cascade_start) * 1000
 
-    # Extract or compute probability vector for visualization
-    prob_dict = {}
-    try:
-        p16 = tabdpt_engine.predict_proba(x_qry)[0]
-        prob_dict = {INDEX_TO_TARGET[i]: float(p16[i]) for i in range(16)}
-    except Exception:
+    # Reuse the Stage 2 probabilities from the cascade. No second TabDPT call:
+    # the GPU is invoked exactly once per event (or not at all on a CPU hold).
+    probs = res.get("probs_16d")
+    probs_raw = res.get("probs_raw")
+    if probs:
+        prob_dict = {INDEX_TO_TARGET[i]: float(probs[i]) for i in range(16)}
+        prob_raw_dict = (
+            {INDEX_TO_TARGET[i]: float(probs_raw[i]) for i in range(16)}
+            if probs_raw
+            else {}
+        )
+    else:
         prob_dict = {"do_nothing": 1.0 - float(res.get("p_buy", 0.0))}
         if res.get("predicted_product") != "do_nothing":
             prob_dict[res.get("predicted_product")] = float(res.get("p_buy", 0.1))
+        prob_raw_dict = dict(prob_dict)
 
     top_product = res["predicted_product"]
     recos = res["top_7_products"]
@@ -1123,6 +1132,7 @@ def run_customer_model_inference(customer_id: str, claimed_tuple: tuple = (), ac
         "top_product": top_product,
         "prediction": res["prediction"],
         "prob_dict": prob_dict,
+        "prob_raw_dict": prob_raw_dict,
         "p_buy": float(res["p_buy"]),
         "odds_ratio": float(res["odds_ratio"]),
         "regime": res["regime"],
@@ -1145,7 +1155,10 @@ def execute_pipeline_for_event(customer_id: str, action: str):
     claimed = tuple(
         sorted(st.session_state.get("claimed_products", {}).get(str(customer_id), []))
     )
-    infer_data = run_customer_model_inference(customer_id, claimed, action=action)
+    try:
+        infer_data = run_customer_model_inference(customer_id, claimed, action=action)
+    except Exception as exc:  # noqa: BLE001 - surface model/backend errors in the UI
+        return None, f"{exc.__class__.__name__}: {exc}"
 
     gateway_latency = (time.time() - start_time) * 1000
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1161,11 +1174,15 @@ def execute_pipeline_for_event(customer_id: str, action: str):
         "p_buy": f"{infer_data['p_buy']:.4f}",
         "odds_ratio": f"{infer_data['odds_ratio']:.4f}",
         "regime": str(infer_data["regime"]),
+        "triton_ms": f"{infer_data['cascade_ms']:.2f}"
+        if not infer_data.get("gpu_skipped")
+        else "0.00",
         "latency_ms": f"{gateway_latency:.2f}",
         "cascade_ms": f"{infer_data['cascade_ms']:.2f}",
         "feat_ms": f"{infer_data['feat_ms']:.2f}",
         "timestamp": now_iso,
         "probabilities": json.dumps(infer_data["prob_dict"]),
+        "probabilities_raw": json.dumps(infer_data["prob_raw_dict"]),
     }
 
     # Publish to Redis streams & cache
@@ -1211,14 +1228,10 @@ def render_offer_modal(product_key: str, action_key: str):
                 st.session_state["claimed_products"] = {}
             if active_cid not in st.session_state["claimed_products"]:
                 st.session_state["claimed_products"][active_cid] = set()
+            # Session-scoped by design: a claim only masks the product for this
+            # browser session and is forgotten on reload. The persisted ground
+            # truth (feature vector + lag-1 holdings) is never mutated.
             st.session_state["claimed_products"][active_cid].add(product_key)
-            try:
-                from src.features.feature_store import RedisFeatureStore
-
-                fs = RedisFeatureStore(redis_client=get_redis())
-                fs.update_held_products(active_cid, product_key)
-            except Exception:
-                pass
 
             # Record welcome activation in customer live ledger
             if active_cid:
@@ -1302,12 +1315,14 @@ with st.sidebar:
         claimed = list(
             st.session_state.get("claimed_products", {}).get(active_cust_id, [])
         )
-        all_held = list(dict.fromkeys(held + claimed))
+        acquired = sorted(get_acquired_products(active_cust_id, r_client=get_redis()))
+        new_products = set(claimed) | set(acquired)
+        all_held = list(dict.fromkeys(held + claimed + acquired))
         if all_held:
             held_html = "".join(
                 [
                     f"<span class='product-pill' style='background-color: #DCFCE7; border: 1.5px solid #059669; color: #065F46; font-weight: 700;'>✨ {PRODUCT_METADATA.get(p, {}).get('name', p)} (New)</span>"
-                    if p in claimed
+                    if p in new_products
                     else f"<span class='product-pill'>✓ {PRODUCT_METADATA.get(p, {}).get('name', p)}</span>"
                     for p in all_held
                 ]
@@ -1353,7 +1368,9 @@ with kpi_c2:
     )
 with kpi_c3:
     if triton_ok:
-        st.metric(label="Model Serving", value="Triton Server", delta="Port 8001 (KV-Cache)")
+        st.metric(
+            label="Model Serving", value="Triton Server", delta="Port 8001 (KV-Cache)"
+        )
     else:
         st.metric(
             label="Model Serving",
@@ -1438,7 +1455,9 @@ with tab_portal:
             reg = tx.get("regime", "")
             p_b = tx.get("p_buy", "N/A")
             o_r = tx.get("odds_ratio", "N/A")
-            top_p_name = PRODUCT_METADATA.get(tx.get("top_product", ""), {}).get("name", tx.get("top_product", ""))
+            top_p_name = PRODUCT_METADATA.get(tx.get("top_product", ""), {}).get(
+                "name", tx.get("top_product", "")
+            )
 
             if tx.get("is_active"):
                 st.markdown(
@@ -1636,7 +1655,9 @@ with tab_ai:
         last_action = data.get("action", "query")
         latency = data.get("latency_ms", "N/A")
         ts = data.get("timestamp", "Just now")
-        regime = data.get("regime", "candidate_c_live_push" if is_active else "stage2_gate1c_hold")
+        regime = data.get(
+            "regime", "candidate_c_live_push" if is_active else "stage2_gate1c_hold"
+        )
         gpu_skipped = data.get("gpu_skipped") in ("true", True, "True")
 
         try:
@@ -1661,6 +1682,9 @@ with tab_ai:
             probs_data = {p: (1.0 / (idx + 1)) for idx, p in enumerate(recos_list[:7])}
             probs_data["do_nothing"] = 0.85
 
+        prob_raw_str = data.get("probabilities_raw")
+        probs_raw_data = json.loads(prob_raw_str) if prob_raw_str else dict(probs_data)
+
         p_hold = probs_data.get("do_nothing", 0.0)
         p_act = 1.0 - p_hold
 
@@ -1681,35 +1705,62 @@ with tab_ai:
             decision_sub = "Odds Ratio < θ"
             gpu_kpi = "🖥️ Invoked RTX 3090"
             gpu_sub = "73,968 Rows Context"
+        elif regime == "stage2_all_held_hold":
+            card_class = "reco-hero-card-suppressed"
+            status_text = "⏸️ ALL TARGET PRODUCTS ALREADY HELD"
+            status_badge = "<span class='regime-badge-gate'>Portfolio Complete</span>"
+            decision_kpi = "All Held ⏸️"
+            decision_sub = "No recommendable product"
+            gpu_kpi = "🖥️ Invoked RTX 3090"
+            gpu_sub = "73,968 Rows Context"
         elif regime == "candidate_a_silent_cache":
             card_class = "reco-hero-card-suppressed"
             status_text = "💾 CACHE PREDICTOR: SILENT REDIS UPDATE (p_buy ≥ 0.20)"
-            status_badge = "<span class='regime-badge-cache'>Cache Predictor: Silent Update</span>"
+            status_badge = (
+                "<span class='regime-badge-cache'>Cache Predictor: Silent Update</span>"
+            )
             decision_kpi = "Cache Predictor 💾"
             decision_sub = "recs:{cust_id} Stored"
             gpu_kpi = "🖥️ Invoked RTX 3090"
             gpu_sub = "54.3% Sniper Precision"
         elif regime == "candidate_c_live_push":
             card_class = "reco-hero-card-active"
-            status_text = "🔥 LIVE PREDICTOR: ACTIVE PUSH ALERT (p_buy ≥ 0.30 + Matrix Match)"
-            status_badge = "<span class='regime-badge-live'>Live Predictor: Push Alert</span>"
+            status_text = (
+                "🔥 LIVE PREDICTOR: ACTIVE PUSH ALERT (p_buy ≥ 0.30 + Matrix Match)"
+            )
+            status_badge = (
+                "<span class='regime-badge-live'>Live Predictor: Push Alert</span>"
+            )
             decision_kpi = "Live Alert Push 🔥"
             decision_sub = "MAP@7: 0.8198"
             gpu_kpi = "🖥️ Invoked RTX 3090"
             gpu_sub = "High Relevance Match"
         else:
-            card_class = "reco-hero-card-active" if is_active else "reco-hero-card-suppressed"
-            status_text = "🔥 ACTIVE NEXT-BEST-ACTION MATCH" if is_active else "⏸️ DECISION: NO ACTION"
-            status_badge = "<span class='status-badge-ok'>Active Trigger</span>" if is_active else "<span class='status-badge-warn'>No Action</span>"
+            card_class = (
+                "reco-hero-card-active" if is_active else "reco-hero-card-suppressed"
+            )
+            status_text = (
+                "🔥 ACTIVE NEXT-BEST-ACTION MATCH"
+                if is_active
+                else "⏸️ DECISION: NO ACTION"
+            )
+            status_badge = (
+                "<span class='status-badge-ok'>Active Trigger</span>"
+                if is_active
+                else "<span class='status-badge-warn'>No Action</span>"
+            )
             decision_kpi = "Active Pitch 🔥" if is_active else "No Action ⏸️"
             decision_sub = regime
             gpu_kpi = "⚡ Bypassed" if gpu_skipped else "🖥️ Invoked RTX 3090"
             gpu_sub = "In-Context Model"
 
         # Hero Card
-        is_already_claimed = top_prod in st.session_state.get(
-            "claimed_products", {}
-        ).get(active_cust_id, set())
+        session_claims = st.session_state.get("claimed_products", {}).get(
+            active_cust_id, set()
+        )
+        is_already_claimed = top_prod in session_claims or top_prod in (
+            get_acquired_products(active_cust_id, r_client=get_redis())
+        )
         claimed_badge = (
             ' &nbsp;|&nbsp; <span style="background: #DCFCE7; color: #065F46; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 0.85rem;">✅ Claimed in Portfolio</span>'
             if is_already_claimed
@@ -1748,14 +1799,18 @@ with tab_ai:
             st.metric(
                 label="Stage 1 Purchase Propensity",
                 value=f"{p_buy_val * 100:.1f}%",
-                delta="≥ 0.20 (Stage 2 Pass)" if p_buy_val >= 0.20 else "< 0.20 (Bypassed)",
+                delta="≥ 0.20 (Stage 2 Pass)"
+                if p_buy_val >= 0.20
+                else "< 0.20 (Bypassed)",
                 delta_color="normal" if p_buy_val >= 0.20 else "inverse",
             )
         with ai_kpi3:
             st.metric(
                 label="Stage 2 Calibrated Odds Ratio",
                 value=f"{odds_val:.2f}x",
-                delta="Signal Strong (≥ 1.8x)" if odds_val >= 1.8 else "Suppressed (< 1.8x)",
+                delta="Signal Strong (≥ 1.8x)"
+                if odds_val >= 1.8
+                else "Suppressed (< 1.8x)",
                 delta_color="normal" if odds_val >= 1.8 else "inverse",
             )
         with ai_kpi4:
@@ -1841,12 +1896,20 @@ with tab_ai:
                 else:
                     status_col = f"Rank #{rank} Candidate"
 
+                regraded_pct = probs_data.get(prod_key, 0.0) * 100
+                raw_val = probs_raw_data.get(prod_key)
+                propensity_text = (
+                    f"{regraded_pct:.1f}% (raw {raw_val * 100:.2f}%)"
+                    if raw_val is not None
+                    else f"{regraded_pct:.2f}%"
+                )
+
                 reco_rows.append(
                     {
                         "Rank": f"#{rank}",
                         "Product": f"{p_meta['icon']} {p_meta['name']}",
                         "Category": p_meta["category"],
-                        "Propensity": f"{probs_data.get(prod_key, 0.0) * 100:.2f}%",
+                        "Propensity": propensity_text,
                         "Decision": status_col,
                     }
                 )
@@ -1854,26 +1917,32 @@ with tab_ai:
 
         with col_right:
             st.subheader("📊 Class Propensity Distribution")
-
-            # User toggle for Hold / Do Nothing
-            show_hold = st.checkbox(
-                "Include 'Hold / No Action' in Distribution Chart", value=False
+            st.caption(
+                "Regraded over Do Nothing + products you do not own. "
+                "Raw model probability in parentheses in the table."
             )
 
             chart_items = []
             for k, v in probs_data.items():
-                if not show_hold and k == "do_nothing":
+                # The regraded distribution zeroes out held/acquired products;
+                # skip them rather than rendering empty bars. do_nothing is kept.
+                if float(v) <= 0.0:
                     continue
+                label = (
+                    "⏸️ Do Nothing"
+                    if k == "do_nothing"
+                    else PRODUCT_METADATA.get(k, {}).get("name", k)
+                )
                 chart_items.append(
                     {
-                        "Product": PRODUCT_METADATA.get(k, {}).get("name", k),
-                        "Propensity (%)": float(v) * 100,
+                        "Product": label,
+                        "Share of allowed set (%)": float(v) * 100,
                     }
                 )
 
             chart_df = (
                 pd.DataFrame(chart_items)
-                .sort_values(by="Propensity (%)", ascending=False)
+                .sort_values(by="Share of allowed set (%)", ascending=False)
                 .head(10)
             )
             st.bar_chart(chart_df.set_index("Product"), color="#059669")
@@ -1955,7 +2024,9 @@ with tab_stream:
             act_title = BANKING_ACTIVITIES.get(act_raw, {}).get("title", act_raw)
             action_counts[act_title] = action_counts.get(act_title, 0) + 1
 
-            regime_raw = payload.get("regime", "candidate_c_live_push" if is_active else "stage2_gate1c_hold")
+            regime_raw = payload.get(
+                "regime", "candidate_c_live_push" if is_active else "stage2_gate1c_hold"
+            )
             gpu_skipped = payload.get("gpu_skipped") in ("true", True, "True")
 
             if regime_raw == "stage1_cpu_hold":
@@ -2004,7 +2075,12 @@ with tab_stream:
                     "Execution Regime": regime_label,
                     "p(Buy)": f"{p_buy_val:.3f}" if p_buy_val is not None else "N/A",
                     "Odds Ratio": f"{odds_val:.2f}x" if odds_val is not None else "N/A",
-                    "GPU Status": "⚡ Bypassed (<1.1ms)" if gpu_skipped else "🖥️ Invoked",
+                    "GPU Status": "⚡ Bypassed (<1.1ms)"
+                    if gpu_skipped
+                    else "🖥️ Invoked",
+                    "Triton Serving (ms)": f"{triton_val:.2f}"
+                    if (triton_val is not None and not gpu_skipped and triton_val > 0)
+                    else ("⚡ Bypassed" if gpu_skipped else "N/A"),
                     "Serving Latency (ms)": f"{lat_val:.2f}"
                     if lat_val is not None
                     else "N/A",
@@ -2107,17 +2183,17 @@ with tab_stream:
             '<span style="font-size: 2.5rem;">📡</span>'
             '<h3 style="color: #065F46; margin: 12px 0 6px 0; font-weight: 700;">Live Telemetry & Stream Ingestion Standby</h3>'
             '<p style="color: #64748B; max-width: 620px; margin: 0 auto 20px auto; font-size: 0.95rem;">'
-            'Redis Streams engine is online and listening on <code>stream:customer_events</code> and <code>stream:recommendations</code>.<br/>'
-            'Go to the <strong>🏦 Customer Online Bank Portal</strong> tab and trigger any banking action (e.g. Deposit Monthly Paycheck, High-Value Capital Wire, Utility Payment) to stream real-time telemetry.'
-            '</p>'
+            "Redis Streams engine is online and listening on <code>stream:customer_events</code> and <code>stream:recommendations</code>.<br/>"
+            "Go to the <strong>🏦 Customer Online Bank Portal</strong> tab and trigger any banking action (e.g. Deposit Monthly Paycheck, High-Value Capital Wire, Utility Payment) to stream real-time telemetry."
+            "</p>"
             '<div style="display: flex; justify-content: center; gap: 32px; margin-top: 16px; font-size: 0.92rem; color: #334155; flex-wrap: wrap;">'
             '<div><strong>In-Context Size:</strong> <span style="color: #059669; font-weight: 700;">73,968 Uniform Rows</span></div>'
             '<div><strong>GPU Compute Saved:</strong> <span style="color: #059669; font-weight: 700;">42.3%–55.6% Bypassed</span></div>'
             '<div><strong>Conditional Alert MAP@7:</strong> <span style="color: #059669; font-weight: 700;">0.8198 🟢 (Top-1 Sniper)</span></div>'
             '<div><strong>Non-Buyer Hold Rate:</strong> <span style="color: #059669; font-weight: 700;">91.05% Safe</span></div>'
             '<div><strong>Benchmark Latency:</strong> <span style="color: #059669; font-weight: 700;">&lt;1.1 ms CPU / 17.2 ms GPU</span></div>'
-            '</div>'
-            '</div>'
+            "</div>"
+            "</div>"
         )
         st.markdown(standby_html, unsafe_allow_html=True)
 
@@ -2127,7 +2203,9 @@ with tab_stream:
 # =============================================================================
 with tab_arch:
     st.subheader("🏛️ Architecture Blueprint: Real-Time Event Recommender")
-    st.caption("High-level overview of the event-driven serving pipeline from bank action trigger to Next-Best-Action recommendation.")
+    st.caption(
+        "High-level overview of the event-driven serving pipeline from bank action trigger to Next-Best-Action recommendation."
+    )
 
     st.markdown("""
     ```text
@@ -2173,7 +2251,7 @@ with tab_arch:
     st.markdown(r"""
     ### ⚙️ Production Engineering Highlights
     1. **100% Native Polars Feature Pipeline**:
-       - Cleans multi-year transactional banking data (~2.4 GB) and engineers 80 features (lag-1/2 holdings, velocity deltas, composite bundles, seasonality) with zero JVM dependency.
+       - Cleans multi-year transactional banking data (~2.4 GB) and engineers 81 features (lag-1/2 holdings, velocity deltas, composite bundles, seasonality) with zero JVM dependency.
     2. **Online Redis Feature Store & Streams**:
        - Compact 512-byte FP32 vectors with sub-0.1ms point lookups (0.080 ms) and durable pub/sub event logs via Redis Streams (`stream:customer_events`).
     3. **Stage 1 CPU LightGBM Gatekeeper (`ROC-AUC = 0.8912`)**:

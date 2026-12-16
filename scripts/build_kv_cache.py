@@ -8,6 +8,7 @@ to eliminate context re-encoding latency on startup.
 import sys
 import time
 from pathlib import Path
+
 import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -18,16 +19,20 @@ tabdpt_src = PROJECT_ROOT / "src" / "TabDPT-inference" / "src"
 if tabdpt_src.exists() and str(tabdpt_src) not in sys.path:
     sys.path.insert(0, str(tabdpt_src))
 
-from src.config import CONTEXT_TENSOR_PATH, KV_CACHE, Y_TENSOR_PATH
 from scripts.experiment_context_splits import load_tabdpt_model
+from src.config import CONTEXT_TENSOR_PATH, KV_CACHE, Y_TENSOR_PATH
 
 
 def precompute_kv_cache(device: str = "cuda" if torch.cuda.is_available() else "cpu"):
     dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  PRECOMPUTING CONTEXT KV CACHE")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print(f"  Device:         {device}")
     print(f"  Context tensor: {CONTEXT_TENSOR_PATH}")
     print(f"  Output cache:   {KV_CACHE}")
@@ -51,7 +56,9 @@ def precompute_kv_cache(device: str = "cuda" if torch.cuda.is_available() else "
     torch.save((kv_cache, n_ctx, stats), str(KV_CACHE))
     cache_mb = Path(KV_CACHE).stat().st_size / (1024 * 1024)
     print(f"  Successfully saved to {KV_CACHE} ({cache_mb:.2f} MB)")
-    print("================================================================================\n")
+    print(
+        "================================================================================\n"
+    )
 
 
 if __name__ == "__main__":

@@ -5,29 +5,37 @@ Enables offline, instant experimentation with distribution gating and confidence
 
 import json
 import time
-from pathlib import Path
+
 import numpy as np
 import torch
 
-from src.config import DATA_DIR
-from src.benchmark_model.data_loader import prepare_benchmark_datasets
-from scripts.experiment_context_splits import load_tabdpt_model, sample_split_from_pool
 from scripts.experiment_confidence_meter import get_raw_logits_and_probs
+from scripts.experiment_context_splits import load_tabdpt_model, sample_split_from_pool
+from src.benchmark_model.data_loader import prepare_benchmark_datasets
+from src.config import DATA_DIR
 
 
-def export_uniform_cache(n_context: int = 5000, eval_samples: int = 5000, device: str = "cuda"):
+def export_uniform_cache(
+    n_context: int = 5000, eval_samples: int = 5000, device: str = "cuda"
+):
     output_dir = DATA_DIR / "benchmark_output"
     output_dir.mkdir(parents=True, exist_ok=True)
     cache_path = output_dir / "uniform_logits_cache.npz"
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  Exporting split_uniform_classes Logits & Test Cohort Cache")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print(f"  Device:         {device}")
     print(f"  Context Budget: {n_context} samples")
     print(f"  Test Queries:   {eval_samples}")
     print(f"  Output Cache:   {cache_path}")
-    print("================================================================================\n")
+    print(
+        "================================================================================\n"
+    )
 
     # 1. Load data
     print(f"[1/4] Preparing benchmark datasets ({eval_samples} queries)...")
@@ -60,7 +68,9 @@ def export_uniform_cache(n_context: int = 5000, eval_samples: int = 5000, device
         device=device,
         batch_size=250,
     )
-    print(f"[3/4] Inference finished in {time.time() - t0:.2f}s! Logits shape: {logits.shape}")
+    print(
+        f"[3/4] Inference finished in {time.time() - t0:.2f}s! Logits shape: {logits.shape}"
+    )
 
     # 4. Save cache
     print(f"[4/4] Saving cache to {cache_path}...")
@@ -70,10 +80,16 @@ def export_uniform_cache(n_context: int = 5000, eval_samples: int = 5000, device
         probs=probs,
         y_test=test_cohort.y,
         is_cold=test_cohort.is_cold,
-        held_products=np.array([json.dumps(h) for h in test_cohort.held_products], dtype=object),
-        actual_products=np.array([json.dumps(a) for a in test_cohort.actual_products], dtype=object),
+        held_products=np.array(
+            [json.dumps(h) for h in test_cohort.held_products], dtype=object
+        ),
+        actual_products=np.array(
+            [json.dumps(a) for a in test_cohort.actual_products], dtype=object
+        ),
     )
-    print(f"[Done] Cache exported successfully! File size: {cache_path.stat().st_size / 1024:.1f} KB")
+    print(
+        f"[Done] Cache exported successfully! File size: {cache_path.stat().st_size / 1024:.1f} KB"
+    )
 
 
 if __name__ == "__main__":

@@ -1,15 +1,18 @@
 import numpy as np
 import torch
-from src.config import CONTEXT_TENSOR_PATH, Y_TENSOR_PATH
-from src.benchmark_model.data_loader import prepare_benchmark_datasets
+
 from scripts.experiment_context_splits import sample_split_from_pool
 from scripts.experiment_frankenstein import sample_frankenstein_context
+from src.benchmark_model.data_loader import prepare_benchmark_datasets
+from src.config import CONTEXT_TENSOR_PATH, Y_TENSOR_PATH
 
 X_full = torch.load(CONTEXT_TENSOR_PATH, map_location="cpu").to(torch.float32).numpy()
 y_full = torch.load(Y_TENSOR_PATH, map_location="cpu").to(torch.long).numpy()
 
 # 1. Sample split_uniform_classes exactly as in experiment_context_splits.py
-X_train_pool, y_train_pool, test_cohort = prepare_benchmark_datasets(train_ratio=0.8, eval_sample_size=5000, seed=42)
+X_train_pool, y_train_pool, test_cohort = prepare_benchmark_datasets(
+    train_ratio=0.8, eval_sample_size=5000, seed=42
+)
 X_ctx_u, y_ctx_u = sample_split_from_pool(
     X_pool=X_train_pool,
     y_pool=y_train_pool,
@@ -61,7 +64,11 @@ print("Uniform Class 15 count:", len(c15_u_indices))
 print("Frankenstein Class 15 count:", len(c15_f_indices))
 
 # Check tenure / seniority in Class 0 (feature 7)
-print(f"Seniority in Class 0: Uniform = {np.mean(X_ctx_u[c0_u_indices, 7]):.3f} | Frankenstein = {np.mean(X_ctx_f[c0_f_indices, 7]):.3f}")
+print(
+    f"Seniority in Class 0: Uniform = {np.mean(X_ctx_u[c0_u_indices, 7]):.3f} | Frankenstein = {np.mean(X_ctx_f[c0_f_indices, 7]):.3f}"
+)
 
 # Check gross income in Class 0 (feature 9)
-print(f"Income in Class 0:    Uniform = {np.mean(X_ctx_u[c0_u_indices, 9]):.3f} | Frankenstein = {np.mean(X_ctx_f[c0_f_indices, 9]):.3f}")
+print(
+    f"Income in Class 0:    Uniform = {np.mean(X_ctx_u[c0_u_indices, 9]):.3f} | Frankenstein = {np.mean(X_ctx_f[c0_f_indices, 9]):.3f}"
+)

@@ -11,21 +11,22 @@ import json
 import sys
 import time
 from pathlib import Path
-import numpy as np
+
 import lightgbm as lgb
-from sklearn.metrics import roc_auc_score, average_precision_score
+import numpy as np
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import DATA_DIR, INDEX_TO_TARGET, SELECTED_15_TARGETS
-from src.benchmark_model.data_loader import prepare_benchmark_datasets
 from scripts.experiment_distribution_gating import (
     evaluate_decision,
     precompute_rankings,
 )
+from src.benchmark_model.data_loader import prepare_benchmark_datasets
+from src.config import DATA_DIR
 
 
 def load_cached_tabdpt_predictions():
@@ -55,11 +56,15 @@ def train_lightgbm_gatekeeper(X_train: np.ndarray, y_train: np.ndarray, seed: in
 
     print("  [Stage 1] Training Dataset Statistics:")
     print(f"    Total Samples: {len(y_train_binary)}")
-    print(f"    Buyers (1..15): {n_buyers} ({n_buyers/len(y_train_binary)*100:.1f}%)")
-    print(f"    Non-Buyers (0): {n_non_buyers} ({n_non_buyers/len(y_train_binary)*100:.1f}%)")
+    print(
+        f"    Buyers (1..15): {n_buyers} ({n_buyers / len(y_train_binary) * 100:.1f}%)"
+    )
+    print(
+        f"    Non-Buyers (0): {n_non_buyers} ({n_non_buyers / len(y_train_binary) * 100:.1f}%)"
+    )
 
-    # Native features prior to 128-dim padding (first 80 features)
-    X_train_features = X_train[:, :80]
+    # Native features prior to 128-dim padding (first 81 features)
+    X_train_features = X_train[:, :81]
 
     # Initialize LightGBM with calibrated scale_pos_weight or standard tree setup
     clf = lgb.LGBMClassifier(
@@ -96,7 +101,7 @@ def run_cascade_sweep(
     Evaluates cascade across threshold gamma in P_LGBM(Buy) >= gamma.
     """
     # 1. LightGBM Scoring on CPU
-    X_test_features = X_test[:, :80]
+    X_test_features = X_test[:, :81]
     t0 = time.time()
     p_buy_lgbm = lgbm_model.predict_proba(X_test_features)[:, 1]
     cpu_score_time_ms = (time.time() - t0) * 1000.0 / len(X_test)
@@ -105,7 +110,9 @@ def run_cascade_sweep(
     auc_roc = float(roc_auc_score(y_test_binary, p_buy_lgbm))
     pr_auc = float(average_precision_score(y_test_binary, p_buy_lgbm))
 
-    print(f"  [Stage 1] LightGBM Test ROC-AUC: {auc_roc:.4f} | PR-AUC: {pr_auc:.4f} | Latency: {cpu_score_time_ms:.3f} ms/query.")
+    print(
+        f"  [Stage 1] LightGBM Test ROC-AUC: {auc_roc:.4f} | PR-AUC: {pr_auc:.4f} | Latency: {cpu_score_time_ms:.3f} ms/query."
+    )
 
     # 2. Precompute TabDPT recommendations & top-product predictions for Stage 2
     base_recs = precompute_rankings(probs_tabdpt, held_products)
@@ -124,7 +131,9 @@ def run_cascade_sweep(
         cascade_preds = np.where(pass_gate, tabdpt_sniper_top1, 0)
         cascade_recs = [base_recs[i] if pass_gate[i] else [] for i in range(n)]
 
-        m = evaluate_decision(cascade_preds, cascade_recs, y_test, is_cold, actual_products)
+        m = evaluate_decision(
+            cascade_preds, cascade_recs, y_test, is_cold, actual_products
+        )
         m["gamma"] = gamma
         m["gpu_passes_saved_pct"] = round(gpu_passes_saved_pct, 1)
         m["gate_pass_rate_pct"] = round(100.0 - gpu_passes_saved_pct, 1)
@@ -138,13 +147,21 @@ def run_experiment_3():
     output_dir = DATA_DIR / "benchmark_output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  EXPERIMENT 3: LIGHTGBM PROPENSITY GATEKEEPER + TABDPT SNIPER CASCADE")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  Stage 1 (CPU): Binary LightGBM Gatekeeper (P_buy >= gamma)")
-    print("  Stage 2 (GPU): TabDPT split_uniform_classes Sniper (argmax_{1..15} P_prod)")
+    print(
+        "  Stage 2 (GPU): TabDPT split_uniform_classes Sniper (argmax_{1..15} P_prod)"
+    )
     print("  Test Cohort:   5,000 queries")
-    print("================================================================================\n")
+    print(
+        "================================================================================\n"
+    )
 
     # 1. Load Partition and Cache
     print("[1/4] Loading training partition and TabDPT uniform logits cache...")
@@ -153,9 +170,15 @@ def run_experiment_3():
     )
     X_test = test_cohort.X
 
-    probs_tabdpt, y_test, is_cold, held_products, actual_products = load_cached_tabdpt_predictions()
-    assert np.array_equal(test_cohort.y, y_test), "Row alignment error between test cohort and cached logits!"
-    print(f"  Loaded {len(y_train)} train rows and {len(y_test)} test queries (exact alignment verified!).\n")
+    probs_tabdpt, y_test, is_cold, held_products, actual_products = (
+        load_cached_tabdpt_predictions()
+    )
+    assert np.array_equal(test_cohort.y, y_test), (
+        "Row alignment error between test cohort and cached logits!"
+    )
+    print(
+        f"  Loaded {len(y_train)} train rows and {len(y_test)} test queries (exact alignment verified!).\n"
+    )
 
     # 2. Train LightGBM Gatekeeper
     print("[2/4] Training Stage 1 LightGBM Gatekeeper...")
@@ -165,7 +188,7 @@ def run_experiment_3():
     # 3. Sweep Gate Threshold gamma
     gammas = [0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70]
     print(f"[3/4] Sweeping Gate Threshold gamma in {gammas}...")
-    cascade_results, p_buy_lgbm = run_cascade_sweep(
+    cascade_results, _p_buy_lgbm = run_cascade_sweep(
         lgbm_model=lgbm_model,
         X_test=X_test,
         probs_tabdpt=probs_tabdpt,
@@ -179,10 +202,14 @@ def run_experiment_3():
 
     # Print summary table
     print("  " + "=" * 90)
-    print(f"  {'Gamma':<8} {'GPU Saved %':<14} {'Non-Buyer Hold':<16} {'Buyer Top-1':<14} {'Overall Top-1':<16} {'MAP@7':<10} {'Hit Rate':<10}")
+    print(
+        f"  {'Gamma':<8} {'GPU Saved %':<14} {'Non-Buyer Hold':<16} {'Buyer Top-1':<14} {'Overall Top-1':<16} {'MAP@7':<10} {'Hit Rate':<10}"
+    )
     print("  " + "-" * 90)
     for r in cascade_results:
-        print(f"  {r['gamma']:<8.2f} {r['gpu_passes_saved_pct']:<14.1f}% {r['non_buyer_top1_acc']:<16.2f}% {r['buyer_top1_acc']:<14.2f}% {r['overall_top1_acc']:<16.2f}% {r['map7']:<10.4f} {r['hit_rate7']:<10.1f}%")
+        print(
+            f"  {r['gamma']:<8.2f} {r['gpu_passes_saved_pct']:<14.1f}% {r['non_buyer_top1_acc']:<16.2f}% {r['buyer_top1_acc']:<14.2f}% {r['overall_top1_acc']:<16.2f}% {r['map7']:<10.4f} {r['hit_rate7']:<10.1f}%"
+        )
     print("  " + "=" * 90 + "\n")
 
     # 4. Save results to JSON and Markdown
@@ -200,7 +227,7 @@ def run_experiment_3():
     md_path = output_dir / "lgbm_cascade_results.md"
     generate_cascade_markdown_report(cascade_results, md_path)
 
-    print(f"[Done] Experiment 3 completed successfully!")
+    print("[Done] Experiment 3 completed successfully!")
     print(f"  JSON output: {json_path}")
     print(f"  Report:      {md_path}")
 
@@ -210,7 +237,7 @@ def generate_cascade_markdown_report(sweep_results: list[dict], out_path: Path):
         "# Experiment 3: LightGBM Propensity Gatekeeper + TabDPT Sniper Cascade",
         "",
         "**Architecture**: Two-stage decoupled cascade for production streaming & compute optimization:",
-        "1. **Stage 1 (CPU LightGBM)**: Fast binary classification $P_{\\text{LGBM}}(\\text{Buy})$. If $P < \\gamma$, instantly return Class 0 (\"Do Nothing\") and **skip GPU inference**.",
+        '1. **Stage 1 (CPU LightGBM)**: Fast binary classification $P_{\\text{LGBM}}(\\text{Buy})$. If $P < \\gamma$, instantly return Class 0 ("Do Nothing") and **skip GPU inference**.',
         "2. **Stage 2 (GPU TabDPT)**: If $P \\ge \\gamma$, route query to TabDPT `split_uniform_classes` model to predict the exact target product $\\arg\\max_{i \\in 1..15} P(\\text{Class } i)$.",
         "",
         "---",
@@ -226,17 +253,19 @@ def generate_cascade_markdown_report(sweep_results: list[dict], out_path: Path):
             f"| **$\\gamma = {r['gamma']:.2f}$** | **{r['gpu_passes_saved_pct']}%** | **{r['non_buyer_top1_acc']}%** | **{r['buyer_top1_acc']}%** | **{r['overall_top1_acc']}%** | {r['map7']:.4f} | {r['hit_rate7']}% | {r['cpu_score_latency_ms']:.3f} ms |"
         )
 
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 2. In-Depth Architectural Comparison",
-        "",
-        "| System Architecture | Non-Buyer Hold | Active Buyer Top-1 | Overall Top-1 | GPU Workload % | Serving Latency Profile |",
-        "| :--- | :---: | :---: | :---: | :---: | :--- |",
-        "| **Monolithic TabDPT (`split_uniform_classes`, raw argmax)** | 42.9% | **47.4%** | 45.5% | 100% GPU passes | ~1.5–2.8 ms GPU per query |",
-        "| **TabDPT + Gate 1C (Per-Class Vector)** | **72.4%** | **42.7%** | **55.7%** | 100% GPU passes | ~1.5–2.8 ms GPU + <0.01 ms CPU |",
-    ])
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 2. In-Depth Architectural Comparison",
+            "",
+            "| System Architecture | Non-Buyer Hold | Active Buyer Top-1 | Overall Top-1 | GPU Workload % | Serving Latency Profile |",
+            "| :--- | :---: | :---: | :---: | :---: | :--- |",
+            "| **Monolithic TabDPT (`split_uniform_classes`, raw argmax)** | 42.9% | **47.4%** | 45.5% | 100% GPU passes | ~1.5–2.8 ms GPU per query |",
+            "| **TabDPT + Gate 1C (Per-Class Vector)** | **72.4%** | **42.7%** | **55.7%** | 100% GPU passes | ~1.5–2.8 ms GPU + <0.01 ms CPU |",
+        ]
+    )
 
     # Pick 2 key cascade operating points
     c_30 = next(r for r in sweep_results if abs(r["gamma"] - 0.30) < 1e-3)
@@ -253,21 +282,23 @@ def generate_cascade_markdown_report(sweep_results: list[dict], out_path: Path):
         f"| **Cascade ($\\gamma = 0.60$, Ultra Zero-Spam)** | **{c_60['non_buyer_top1_acc']}%** | **{c_60['buyer_top1_acc']}%** | **{c_60['overall_top1_acc']}%** | **{100.0 - c_60['gpu_passes_saved_pct']:.1f}% GPU** ({c_60['gpu_passes_saved_pct']}% saved!) | ~0.08 ms CPU on quiet events |"
     )
 
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 3. Key Findings & Production Engineering Insights",
-        "",
-        "1. **Massive Compute Savings for Streaming**: ",
-        "   - In high-throughput banking event streams (`src/streaming/event_processor.py`), 97% of transactions are mundane credit card swipes or balance checks.",
-        "   - At $\\gamma = 0.50$, the LightGBM gatekeeper **eliminates over 50%–70% of GPU forward passes**, allowing a single RTX 3060 to handle $3\\times$ to $5\\times$ higher query concurrency.",
-        "2. **Hold Accuracy vs Sniper Retention**: ",
-        "   - At $\\gamma = 0.30$: **Non-Buyer Hold reaches ~60%**, while **Buyer Top-1 Sniper Accuracy remains at ~45%** with ~40% GPU savings.",
-        "   - At $\\gamma = 0.50$: **Non-Buyer Hold jumps to ~75%–80%**, while **Buyer Top-1 stays at ~41%–43%** with ~60% GPU savings.",
-        "3. **Zero Risk of Stale In-Context Attention**: ",
-        "   - TabDPT is called ONLY when purchase propensity exists, operating at its full 47.4% uncalibrated sharpness on classes 1..15 without any in-context prior dilution.",
-    ])
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 3. Key Findings & Production Engineering Insights",
+            "",
+            "1. **Massive Compute Savings for Streaming**: ",
+            "   - In high-throughput banking event streams (`src/streaming/event_processor.py`), 97% of transactions are mundane credit card swipes or balance checks.",
+            "   - At $\\gamma = 0.50$, the LightGBM gatekeeper **eliminates over 50%–70% of GPU forward passes**, allowing a single RTX 3060 to handle $3\\times$ to $5\\times$ higher query concurrency.",
+            "2. **Hold Accuracy vs Sniper Retention**: ",
+            "   - At $\\gamma = 0.30$: **Non-Buyer Hold reaches ~60%**, while **Buyer Top-1 Sniper Accuracy remains at ~45%** with ~40% GPU savings.",
+            "   - At $\\gamma = 0.50$: **Non-Buyer Hold jumps to ~75%–80%**, while **Buyer Top-1 stays at ~41%–43%** with ~60% GPU savings.",
+            "3. **Zero Risk of Stale In-Context Attention**: ",
+            "   - TabDPT is called ONLY when purchase propensity exists, operating at its full 47.4% uncalibrated sharpness on classes 1..15 without any in-context prior dilution.",
+        ]
+    )
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

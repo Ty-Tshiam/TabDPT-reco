@@ -8,7 +8,8 @@ Decouples offline/batch feature engineering from online serving:
 3. Caches human-readable customer demographic metadata for dashboard dossiers.
 4. Supports high-throughput batch pipeline writes (client.pipeline()).
 5. Provides sub-millisecond point lookups (<1ms) with transparent Polars fallback on cache miss.
-6. Supports atomic near-real-time mutation of held products upon customer conversion.
+6. Keeps the lag-1 held-products list read-only; runtime acquisitions live in
+   ``src.features.portfolio`` so the ground truth is never mutated.
 """
 
 import base64
@@ -60,10 +61,12 @@ def deserialize_vector(raw_str: str) -> np.ndarray:
     return vector.reshape(1, 1, 128)
 
 
-def _compute_fallback_with_polars(customer_id: str) -> tuple[np.ndarray, list[str], dict[str, Any]]:
+def _compute_fallback_with_polars(
+    customer_id: str,
+) -> tuple[np.ndarray, list[str], dict[str, Any]]:
     """
     On-demand fallback: hydratres customer data from Parquet using Polars,
-    engineers 80 features, encodes, normalizes, and zero-pads to 128 dimensions.
+    engineers 81 features, encodes, normalizes, and zero-pads to 128 dimensions.
     """
     from src.features.extractor import extract_customer_features_polars
 
@@ -111,7 +114,9 @@ class RedisFeatureStore:
             return vector, held_products, metadata
 
         if not enable_fallback:
-            raise KeyError(f"Customer '{customer_id}' features not found in Redis Feature Store.")
+            raise KeyError(
+                f"Customer '{customer_id}' features not found in Redis Feature Store."
+            )
 
         # Execute fallback computation via Polars
         logger.info(
@@ -201,27 +206,6 @@ class RedisFeatureStore:
             written += len(chunk)
 
         return written
-
-    def update_held_products(self, customer_id: str, new_product: str) -> list[str]:
-        """
-        Atomically appends a newly acquired product to a customer's held products
-        in Redis without touching Parquet.
-        """
-        key = self._get_key(customer_id)
-        raw_held = self.r.hget(key, "held_products")
-        if raw_held:
-            held = json.loads(raw_held)
-        else:
-            held = []
-
-        if new_product not in held and new_product != "do_nothing":
-            held.append(new_product)
-            self.r.hset(key, "held_products", json.dumps(held))
-            self.r.hset(
-                key, "updated_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            )
-
-        return held
 
     def exists(self, customer_id: str) -> bool:
         """Checks if customer features are currently materialized in Redis."""

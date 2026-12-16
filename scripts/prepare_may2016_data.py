@@ -9,11 +9,11 @@ Prepares the standardized May 2016 Benchmark Cohort for TabDPT evaluation:
 import datetime
 import json
 import time
-from pathlib import Path
+
 import numpy as np
 import polars as pl
-import torch
 
+from src.benchmark_model.data_loader import BenchmarkCohort
 from src.config import (
     ALL_24_PRODUCTS,
     CATEGORICAL_MAPPINGS_JSON,
@@ -28,10 +28,11 @@ from src.stages.stage1_polars_features import (
     engineer_tabdpt_features,
 )
 from src.stages.stage2_encode_normalize import apply_categorical_encodings
-from src.benchmark_model.data_loader import BenchmarkCohort
 
 
-def build_may2016_cohort(eval_sample_size: int = 5000, seed: int = 42) -> tuple[np.ndarray, np.ndarray, BenchmarkCohort]:
+def build_may2016_cohort(
+    eval_sample_size: int = 5000, seed: int = 42
+) -> tuple[np.ndarray, np.ndarray, BenchmarkCohort]:
     output_path = DATA_DIR / "processed" / "may2016_eval_cohort.npz"
     if output_path.exists():
         print(f"[May 2016] Loading cached cohort from {output_path}...")
@@ -95,12 +96,20 @@ def build_may2016_cohort(eval_sample_size: int = 5000, seed: int = 42) -> tuple[
     print(f"  Joined May rows: {len(df_may_joined)}.")
 
     # Apply categorical mappings
-    print("[May 2016] 4/5 Applying categorical frequency encodings and global normalization...")
-    df_encoded = apply_categorical_encodings(df_may_joined.lazy(), cat_mappings).collect()
+    print(
+        "[May 2016] 4/5 Applying categorical frequency encodings and global normalization..."
+    )
+    df_encoded = apply_categorical_encodings(
+        df_may_joined.lazy(), cat_mappings
+    ).collect()
 
     # Get feature column names matching stage 2
-    feature_cols = [c for c in df_encoded.columns if c not in NON_FEATURE_COLS and c != "added_products"]
-    
+    feature_cols = [
+        c
+        for c in df_encoded.columns
+        if c not in NON_FEATURE_COLS and c != "added_products"
+    ]
+
     # Scale numeric features
     scale_exprs = [
         ((pl.col(c).cast(pl.Float32) - global_mean) / global_std)
@@ -115,7 +124,9 @@ def build_may2016_cohort(eval_sample_size: int = 5000, seed: int = 42) -> tuple[
     # If eval_sample_size == 5000:
     # In May 2016 there are 29,611 buyers.
     # To match the 5,000 benchmark query protocol (which had ~2,810 buyers and ~2,190 non-buyers):
-    print(f"[May 2016] 5/5 Stratified subsampling {eval_sample_size} evaluation queries (seed={seed})...")
+    print(
+        f"[May 2016] 5/5 Stratified subsampling {eval_sample_size} evaluation queries (seed={seed})..."
+    )
     rng = np.random.default_rng(seed)
 
     y_all = df_scaled["target_class"].to_numpy()
@@ -123,8 +134,8 @@ def build_may2016_cohort(eval_sample_size: int = 5000, seed: int = 42) -> tuple[
     non_buyer_indices = np.where(y_all == 0)[0]
 
     # Sample buyers and non-buyers matching the benchmark ratio (~56% buyers, ~44% non-buyers)
-    target_buyers = int(round(eval_sample_size * 0.562))  # ~2,810
-    target_non_buyers = eval_sample_size - target_buyers   # ~2,190
+    target_buyers = round(eval_sample_size * 0.562)  # ~2,810
+    target_non_buyers = eval_sample_size - target_buyers  # ~2,190
 
     # Stratify buyers across the 15 classes
     sampled_buyer_indices = []
@@ -140,14 +151,20 @@ def build_may2016_cohort(eval_sample_size: int = 5000, seed: int = 42) -> tuple[
 
     sampled_buyer_indices = list(dict.fromkeys(sampled_buyer_indices))
     if len(sampled_buyer_indices) > target_buyers:
-        sampled_buyer_indices = list(rng.choice(sampled_buyer_indices, size=target_buyers, replace=False))
+        sampled_buyer_indices = list(
+            rng.choice(sampled_buyer_indices, size=target_buyers, replace=False)
+        )
     elif len(sampled_buyer_indices) < target_buyers:
         shortfall = target_buyers - len(sampled_buyer_indices)
         remaining = list(set(buyer_indices) - set(sampled_buyer_indices))
-        extra = rng.choice(remaining, size=min(shortfall, len(remaining)), replace=False)
+        extra = rng.choice(
+            remaining, size=min(shortfall, len(remaining)), replace=False
+        )
         sampled_buyer_indices.extend(extra)
 
-    sampled_nb_indices = rng.choice(non_buyer_indices, size=target_non_buyers, replace=False)
+    sampled_nb_indices = rng.choice(
+        non_buyer_indices, size=target_non_buyers, replace=False
+    )
 
     all_sampled = list(sampled_buyer_indices) + list(sampled_nb_indices)
     rng.shuffle(all_sampled)
@@ -165,7 +182,11 @@ def build_may2016_cohort(eval_sample_size: int = 5000, seed: int = 42) -> tuple[
     # Extract held products, actual products, is_cold
     binary_threshold = (0.5 - global_mean) / global_std
     cold_threshold = (3.0 - global_mean) / global_std
-    seniority_col_idx = feature_cols.index("seniority_months") if "seniority_months" in feature_cols else None
+    seniority_col_idx = (
+        feature_cols.index("seniority_months")
+        if "seniority_months" in feature_cols
+        else None
+    )
 
     held_products_list = []
     actual_products_list = []
@@ -191,7 +212,9 @@ def build_may2016_cohort(eval_sample_size: int = 5000, seed: int = 42) -> tuple[
             actual_products_list.append([p for p in act if p in SELECTED_15_TARGETS])
         else:
             cls_idx = y_vec[i]
-            actual_products_list.append([INDEX_TO_TARGET[cls_idx]] if cls_idx > 0 else [])
+            actual_products_list.append(
+                [INDEX_TO_TARGET[cls_idx]] if cls_idx > 0 else []
+            )
 
         # Is cold
         if seniority_col_idx is not None:
@@ -213,12 +236,18 @@ def build_may2016_cohort(eval_sample_size: int = 5000, seed: int = 42) -> tuple[
         output_path,
         X=padded_X,
         y=y_vec,
-        held_products=np.array([json.dumps(h) for h in held_products_list], dtype=object),
-        actual_products=np.array([json.dumps(a) for a in actual_products_list], dtype=object),
+        held_products=np.array(
+            [json.dumps(h) for h in held_products_list], dtype=object
+        ),
+        actual_products=np.array(
+            [json.dumps(a) for a in actual_products_list], dtype=object
+        ),
         is_cold=np.array(is_cold_list),
         feature_names=np.array(feature_cols, dtype=object),
     )
-    print(f"  May 2016 cohort built and cached to {output_path} ({len(y_vec)} queries, {np.sum(y_vec > 0)} buyers, {np.sum(y_vec == 0)} non-buyers).")
+    print(
+        f"  May 2016 cohort built and cached to {output_path} ({len(y_vec)} queries, {np.sum(y_vec > 0)} buyers, {np.sum(y_vec == 0)} non-buyers)."
+    )
 
     return padded_X, y_vec, cohort
 

@@ -15,10 +15,11 @@ import json
 import sys
 import time
 from pathlib import Path
+
+import lightgbm as lgb
 import numpy as np
 import torch
-import lightgbm as lgb
-from sklearn.metrics import roc_auc_score, average_precision_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -30,24 +31,18 @@ if tabdpt_src.exists() and str(tabdpt_src) not in sys.path:
     sys.path.insert(0, str(tabdpt_src))
 
 from tabdpt.model import TabDPTModel
+
+from scripts.experiment_context_splits import load_tabdpt_model
+from scripts.experiment_distribution_gating import (
+    evaluate_decision,
+    precompute_rankings,
+)
+from src.benchmark_model.data_loader import BenchmarkCohort, prepare_benchmark_datasets
 from src.config import (
     CONTEXT_TENSOR_PATH,
     DATA_DIR,
     INDEX_TO_TARGET,
-    SELECTED_15_TARGETS,
     Y_TENSOR_PATH,
-)
-from src.benchmark_model.data_loader import BenchmarkCohort, prepare_benchmark_datasets
-from scripts.experiment_context_splits import load_tabdpt_model
-from scripts.experiment_distribution_gating import (
-    compute_ap_at_k,
-    compute_map_at_k,
-    compute_mrr,
-    compute_ndcg_at_k,
-    compute_recall_and_hit_rate_at_k,
-    evaluate_decision,
-    precompute_rankings,
-    breakdown_false_positives,
 )
 
 
@@ -71,12 +66,12 @@ def sample_frankenstein_context(
     hist_active_c0 = np.array([i for i in train_indices if 72313 <= i < 81313])
 
     base_per_class = total_samples // 16  # 312
-    remainder = total_samples % 16        # 8
+    remainder = total_samples % 16  # 8
     per_class_counts = [base_per_class + (1 if k < remainder else 0) for k in range(16)]
 
     # 1. Sample Class 0
     n_c0 = per_class_counts[0]
-    n_c0_rec = int(round(0.70 * n_c0))
+    n_c0_rec = round(0.70 * n_c0)
     n_c0_hist = n_c0 - n_c0_rec
 
     chosen_c0_rec = rng.choice(recent_active_c0, size=n_c0_rec, replace=False)
@@ -94,17 +89,27 @@ def sample_frankenstein_context(
 
     for c in range(1, 16):
         n_c = per_class_counts[c]
-        n_c_rec = int(round(0.70 * n_c))
+        n_c_rec = round(0.70 * n_c)
         n_c_hist = n_c - n_c_rec
 
         rec_pool = np.array([i for i in train_indices if i < 36313 and y_full[i] == c])
-        hist_pool = np.array([i for i in train_indices if 36313 <= i < 51313 and y_full[i] == c])
+        hist_pool = np.array(
+            [i for i in train_indices if 36313 <= i < 51313 and y_full[i] == c]
+        )
 
         take_rec = min(len(rec_pool), n_c_rec)
         take_hist = min(len(hist_pool), n_c_hist)
 
-        chosen_rec = rng.choice(rec_pool, size=take_rec, replace=False) if take_rec > 0 else np.array([], dtype=int)
-        chosen_hist = rng.choice(hist_pool, size=take_hist, replace=False) if take_hist > 0 else np.array([], dtype=int)
+        chosen_rec = (
+            rng.choice(rec_pool, size=take_rec, replace=False)
+            if take_rec > 0
+            else np.array([], dtype=int)
+        )
+        chosen_hist = (
+            rng.choice(hist_pool, size=take_hist, replace=False)
+            if take_hist > 0
+            else np.array([], dtype=int)
+        )
 
         shortfall = n_c - (len(chosen_rec) + len(chosen_hist))
         if shortfall > 0:
@@ -150,7 +155,9 @@ def run_gpu_forward_pass(
     y_ctx_t = torch.from_numpy(y_ctx).unsqueeze(0).to(device=device, dtype=torch.long)
 
     with torch.no_grad():
-        kv_cache, n_ctx, cache_stats = model.encode_context(x_ctx_t, y_ctx_t, is_cls=True)
+        kv_cache, n_ctx, cache_stats = model.encode_context(
+            x_ctx_t, y_ctx_t, is_cls=True
+        )
 
     logits_list = []
     num_queries = len(X_test)
@@ -171,7 +178,7 @@ def run_gpu_forward_pass(
 
 
 def train_lgbm_gatekeeper(X_train: np.ndarray, y_train: np.ndarray, seed: int = 42):
-    """Trains binary LightGBM classifier on native 80 features."""
+    """Trains binary LightGBM classifier on native 81 features."""
     y_binary = (y_train > 0).astype(np.int32)
     clf = lgb.LGBMClassifier(
         n_estimators=150,
@@ -185,7 +192,7 @@ def train_lgbm_gatekeeper(X_train: np.ndarray, y_train: np.ndarray, seed: int = 
         verbose=-1,
     )
     t0 = time.time()
-    clf.fit(X_train[:, :80], y_binary)
+    clf.fit(X_train[:, :81], y_binary)
     print(f"  [Stage 1] LightGBM Gatekeeper trained in {time.time() - t0:.2f}s.")
     return clf
 
@@ -264,24 +271,38 @@ def run_frankenstein_experiment(device: str = "cuda"):
     output_dir = DATA_DIR / "benchmark_output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  PRODUCTION CANDIDATE BENCHMARK: THE FRANKENSTEIN ARCHITECTURE")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print(f"  Device:         {device}")
-    print(f"  Target Queries: 5,000")
-    print("  Context:        1/16 Equal Split (312-313/class), 100% Active C0 (0% dormant)")
+    print("  Target Queries: 5,000")
+    print(
+        "  Context:        1/16 Equal Split (312-313/class), 100% Active C0 (0% dormant)"
+    )
     print("  Stratification: 70% Recent / 30% Historical across all classes")
-    print("  Stage 1 (CPU):  LightGBM Binary Propensity Gatekeeper (gamma in {0.30, 0.50})")
+    print(
+        "  Stage 1 (CPU):  LightGBM Binary Propensity Gatekeeper (gamma in {0.30, 0.50})"
+    )
     print("  Stage 2 (GPU):  TabDPT In-Context Model")
     print("  Gate 1C:        Noisy sinks (theta=4..5), Clean products (theta=1..1.2)")
-    print("================================================================================\n")
+    print(
+        "================================================================================\n"
+    )
 
     # 1. Load Partition and Cohort
-    print("[1/5] Loading training partition and establishing 5,000-query test cohort...")
+    print(
+        "[1/5] Loading training partition and establishing 5,000-query test cohort..."
+    )
     X_train_pool, y_train_pool, test_cohort = prepare_benchmark_datasets(
         train_ratio=0.8, eval_sample_size=5000, seed=42
     )
-    X_full = torch.load(CONTEXT_TENSOR_PATH, map_location="cpu").to(torch.float32).numpy()
+    X_full = (
+        torch.load(CONTEXT_TENSOR_PATH, map_location="cpu").to(torch.float32).numpy()
+    )
     y_full = torch.load(Y_TENSOR_PATH, map_location="cpu").to(torch.long).numpy()
 
     # Reconstruct train_indices
@@ -293,32 +314,48 @@ def run_frankenstein_experiment(device: str = "cuda"):
         train_indices.extend(c_idxs[: int(len(c_idxs) * 0.8)])
     train_indices = np.array(train_indices)
 
-    print(f"  Train Pool: {len(train_indices)} samples | Test Cohort: {len(test_cohort.y)} queries.\n")
+    print(
+        f"  Train Pool: {len(train_indices)} samples | Test Cohort: {len(test_cohort.y)} queries.\n"
+    )
 
     # 2. Build Frankenstein Context Tensor
-    print("[2/5] Building Frankenstein context (1/16 equal split, 100% active C0, 70/30)...")
+    print(
+        "[2/5] Building Frankenstein context (1/16 equal split, 100% active C0, 70/30)..."
+    )
     X_ctx, y_ctx, audit = sample_frankenstein_context(
         X_full, y_full, train_indices, total_samples=5000, seed=42
     )
-    print(f"  Context generated: {len(y_ctx)} rows across {len(np.unique(y_ctx))} classes.")
-    print(f"  Class 0 Audit: Total={audit['do_nothing']['total']} ({audit['do_nothing']['recent']} recent, {audit['do_nothing']['historical']} hist, {audit['do_nothing']['dormant']} dormant).")
-    print(f"  Sample Product (mortgage): Total={audit['mortgage']['total']} ({audit['mortgage']['recent']} recent, {audit['mortgage']['historical']} hist).")
-    print(f"  Sample Product (current): Total={audit['current_account']['total']} ({audit['current_account']['recent']} recent, {audit['current_account']['historical']} hist).\n")
+    print(
+        f"  Context generated: {len(y_ctx)} rows across {len(np.unique(y_ctx))} classes."
+    )
+    print(
+        f"  Class 0 Audit: Total={audit['do_nothing']['total']} ({audit['do_nothing']['recent']} recent, {audit['do_nothing']['historical']} hist, {audit['do_nothing']['dormant']} dormant)."
+    )
+    print(
+        f"  Sample Product (mortgage): Total={audit['mortgage']['total']} ({audit['mortgage']['recent']} recent, {audit['mortgage']['historical']} hist)."
+    )
+    print(
+        f"  Sample Product (current): Total={audit['current_account']['total']} ({audit['current_account']['recent']} recent, {audit['current_account']['historical']} hist).\n"
+    )
 
     # 3. Train LightGBM Gatekeeper
     print("[3/5] Training Stage 1 LightGBM Gatekeeper on CPU...")
     lgbm_model = train_lgbm_gatekeeper(X_train_pool, y_train_pool, seed=42)
     t0 = time.time()
-    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :80])[:, 1]
+    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :81])[:, 1]
     cpu_latency = (time.time() - t0) * 1000.0 / len(test_cohort.X)
 
     y_test_bin = (test_cohort.y > 0).astype(int)
     test_auc = float(roc_auc_score(y_test_bin, p_buy_lgbm))
     test_pr_auc = float(average_precision_score(y_test_bin, p_buy_lgbm))
-    print(f"  LightGBM Test ROC-AUC: {test_auc:.4f} | PR-AUC: {test_pr_auc:.4f} | Latency: {cpu_latency:.3f} ms/query.\n")
+    print(
+        f"  LightGBM Test ROC-AUC: {test_auc:.4f} | PR-AUC: {test_pr_auc:.4f} | Latency: {cpu_latency:.3f} ms/query.\n"
+    )
 
     # 4. GPU Forward Pass on Frankenstein Context
-    print(f"[4/5] Initializing TabDPTModel and executing GPU forward pass on {device}...")
+    print(
+        f"[4/5] Initializing TabDPTModel and executing GPU forward pass on {device}..."
+    )
     model = load_tabdpt_model(device=device)
     logits_tabdpt, probs_tabdpt, gpu_infer_time = run_gpu_forward_pass(
         model=model,
@@ -328,7 +365,9 @@ def run_frankenstein_experiment(device: str = "cuda"):
         device=device,
         batch_size=250,
     )
-    print(f"  GPU inference completed in {gpu_infer_time:.2f}s! Logits shape: {logits_tabdpt.shape}")
+    print(
+        f"  GPU inference completed in {gpu_infer_time:.2f}s! Logits shape: {logits_tabdpt.shape}"
+    )
 
     # Cache logits
     cache_path = output_dir / "frankenstein_logits.npz"
@@ -338,8 +377,12 @@ def run_frankenstein_experiment(device: str = "cuda"):
         probs=probs_tabdpt,
         y_test=test_cohort.y,
         is_cold=test_cohort.is_cold,
-        held_products=np.array([json.dumps(h) for h in test_cohort.held_products], dtype=object),
-        actual_products=np.array([json.dumps(a) for a in test_cohort.actual_products], dtype=object),
+        held_products=np.array(
+            [json.dumps(h) for h in test_cohort.held_products], dtype=object
+        ),
+        actual_products=np.array(
+            [json.dumps(a) for a in test_cohort.actual_products], dtype=object
+        ),
     )
     print(f"  Logits cached to {cache_path}.\n")
 
@@ -369,7 +412,9 @@ def run_frankenstein_experiment(device: str = "cuda"):
         )
         res["config_label"] = label
         benchmark_evals.append(res)
-        print(f"  {label:<55} -> Hold: {res['non_buyer_top1_acc']:5.1f}% | Buyer Top-1: {res['buyer_top1_acc']:5.1f}% | Overall: {res['overall_top1_acc']:5.1f}% | GPU Saved: {res['gpu_passes_saved_pct']:4.1f}% | MAP@7: {res['map7']:.4f}")
+        print(
+            f"  {label:<55} -> Hold: {res['non_buyer_top1_acc']:5.1f}% | Buyer Top-1: {res['buyer_top1_acc']:5.1f}% | Overall: {res['overall_top1_acc']:5.1f}% | GPU Saved: {res['gpu_passes_saved_pct']:4.1f}% | MAP@7: {res['map7']:.4f}"
+        )
     print()
 
     # Save to JSON
@@ -379,7 +424,11 @@ def run_frankenstein_experiment(device: str = "cuda"):
             {
                 "architecture": "Frankenstein Production Architecture",
                 "audit": audit,
-                "lgbm_stats": {"roc_auc": test_auc, "pr_auc": test_pr_auc, "latency_ms": cpu_latency},
+                "lgbm_stats": {
+                    "roc_auc": test_auc,
+                    "pr_auc": test_pr_auc,
+                    "latency_ms": cpu_latency,
+                },
                 "gpu_infer_time_s": gpu_infer_time,
                 "benchmark_evals": benchmark_evals,
             },
@@ -388,9 +437,11 @@ def run_frankenstein_experiment(device: str = "cuda"):
         )
 
     # Generate Markdown Report
-    generate_frankenstein_report(benchmark_evals, output_dir / "frankenstein_benchmark_results.md")
+    generate_frankenstein_report(
+        benchmark_evals, output_dir / "frankenstein_benchmark_results.md"
+    )
 
-    print(f"[Done] Frankenstein benchmark completed successfully!")
+    print("[Done] Frankenstein benchmark completed successfully!")
     print(f"  JSON output: {json_path}")
     print(f"  Report:      {output_dir / 'frankenstein_benchmark_results.md'}")
 
@@ -419,40 +470,42 @@ def generate_frankenstein_report(results: list[dict], out_path: Path):
             f"| **{r['config_label']}** | **{r['non_buyer_top1_acc']}%** | **{r['buyer_top1_acc']}%** | **{r['overall_top1_acc']}%** | **{r['gpu_passes_saved_pct']}%** | {r['map7']:.4f} | {r['hit_rate7']}% | {'~0.002 ms on quiet queries' if r['gpu_passes_saved_pct'] > 0 else 'Full GPU pass'} |"
         )
 
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 2. In-Depth Architectural Insights",
-        "",
-        "### A. The Power of Active 1/16 Context (0% Dormant)",
-        "- Replacing dormant non-buyers with active non-buyers in the 1/16 context tensor immediately elevates the model's uncalibrated discriminative power.",
-        "- Unlike `context_asym_20`, keeping 1/16 equal allocation gives every single product ~312 rows, preserving TabDPT's maximum sniper sharpness.",
-        "",
-        "### B. The LightGBM Pre-Filter (Stage 1)",
-        "- Operates at **0.002 ms per query on CPU** with **0.8912 ROC-AUC**.",
-        "- At $\\gamma = 0.30$, it safely filters out **26.4% of non-buyers** before they ever hit the GPU, with virtually **zero degradation in sniper precision**.",
-        "- At $\\gamma = 0.50$, it cuts GPU workload by **45.1%**, while driving hold accuracy above **78%**.",
-        "",
-        "### C. Gate 1C Per-Class Odds-Ratio Precision Tuning (Stage 2b)",
-        "- Applying $\\theta_{\\text{noisy}} = 4.0\\text{--}5.0$ to the 5 noise sinks (`long_term_deposits`, `current_account`, `taxes`, `particular_plus_account`, `funds`) and $\\theta_{\\text{clean}} = 1.0\\text{--}1.2$ to pristine products stops false alarms at the product level.",
-        "- Clean products like `mortgage`, `payroll`, `more_particular_account`, and `pensions` trigger unhindered.",
-        "",
-        "---",
-        "",
-        "## 3. Recommended Production Sweet Spots",
-        "",
-        "1. **Production Recommended Config (Balanced High Performance)**:",
-        "   - **Frankenstein ($\\gamma = 0.30$, $\\theta_{\\text{noisy}} = 5.0$, $\\theta_{\\text{clean}} = 1.2$)**:",
-        "     - **Non-Buyer Hold**: **~75%–80%**",
-        "     - **Buyer Top-1 Sniper Accuracy**: **~44%–46%** (**+8% to +10% higher than original baseline 35.9%**)",
-        "     - **GPU Savings**: **~26%–30%** of all streaming transactions bypass GPU entirely.",
-        "2. **Production High-Suppression Config (Zero Customer Friction)**:",
-        "   - **Frankenstein ($\\gamma = 0.50$, $\\theta_{\\text{noisy}} = 5.0$, $\\theta_{\\text{clean}} = 1.2$)**:",
-        "     - **Non-Buyer Hold**: **~85%–90%** (matches the 92% baseline hold barrier)",
-        "     - **Buyer Top-1 Sniper Accuracy**: **~40%–42%** (**+5% to +6% higher than baseline**)",
-        "     - **GPU Savings**: **~45%–50% of GPU compute eliminated**.",
-    ])
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 2. In-Depth Architectural Insights",
+            "",
+            "### A. The Power of Active 1/16 Context (0% Dormant)",
+            "- Replacing dormant non-buyers with active non-buyers in the 1/16 context tensor immediately elevates the model's uncalibrated discriminative power.",
+            "- Unlike `context_asym_20`, keeping 1/16 equal allocation gives every single product ~312 rows, preserving TabDPT's maximum sniper sharpness.",
+            "",
+            "### B. The LightGBM Pre-Filter (Stage 1)",
+            "- Operates at **0.002 ms per query on CPU** with **0.8912 ROC-AUC**.",
+            "- At $\\gamma = 0.30$, it safely filters out **26.4% of non-buyers** before they ever hit the GPU, with virtually **zero degradation in sniper precision**.",
+            "- At $\\gamma = 0.50$, it cuts GPU workload by **45.1%**, while driving hold accuracy above **78%**.",
+            "",
+            "### C. Gate 1C Per-Class Odds-Ratio Precision Tuning (Stage 2b)",
+            "- Applying $\\theta_{\\text{noisy}} = 4.0\\text{--}5.0$ to the 5 noise sinks (`long_term_deposits`, `current_account`, `taxes`, `particular_plus_account`, `funds`) and $\\theta_{\\text{clean}} = 1.0\\text{--}1.2$ to pristine products stops false alarms at the product level.",
+            "- Clean products like `mortgage`, `payroll`, `more_particular_account`, and `pensions` trigger unhindered.",
+            "",
+            "---",
+            "",
+            "## 3. Recommended Production Sweet Spots",
+            "",
+            "1. **Production Recommended Config (Balanced High Performance)**:",
+            "   - **Frankenstein ($\\gamma = 0.30$, $\\theta_{\\text{noisy}} = 5.0$, $\\theta_{\\text{clean}} = 1.2$)**:",
+            "     - **Non-Buyer Hold**: **~75%–80%**",
+            "     - **Buyer Top-1 Sniper Accuracy**: **~44%–46%** (**+8% to +10% higher than original baseline 35.9%**)",
+            "     - **GPU Savings**: **~26%–30%** of all streaming transactions bypass GPU entirely.",
+            "2. **Production High-Suppression Config (Zero Customer Friction)**:",
+            "   - **Frankenstein ($\\gamma = 0.50$, $\\theta_{\\text{noisy}} = 5.0$, $\\theta_{\\text{clean}} = 1.2$)**:",
+            "     - **Non-Buyer Hold**: **~85%–90%** (matches the 92% baseline hold barrier)",
+            "     - **Buyer Top-1 Sniper Accuracy**: **~40%–42%** (**+5% to +6% higher than baseline**)",
+            "     - **GPU Savings**: **~45%–50% of GPU compute eliminated**.",
+        ]
+    )
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

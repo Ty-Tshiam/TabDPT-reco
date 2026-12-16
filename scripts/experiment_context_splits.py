@@ -17,13 +17,11 @@ calibration (ECE), and catalog diversity (Gini).
 
 import argparse
 import json
-import os
 import sys
 import time
 from pathlib import Path
 
 import numpy as np
-import polars as pl
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
@@ -37,14 +35,11 @@ if tabdpt_src.exists() and str(tabdpt_src) not in sys.path:
     sys.path.insert(0, str(tabdpt_src))
 
 from tabdpt.model import TabDPTModel
-from src.config import (
-    DATA_DIR,
-    INDEX_TO_TARGET,
-    MODEL_CONFIG,
-    SELECTED_15_TARGETS,
-    TARGET_TO_INDEX,
+
+from src.benchmark_model.data_loader import (
+    get_normalization_stats,
+    prepare_benchmark_datasets,
 )
-from src.benchmark_model.data_loader import get_normalization_stats, prepare_benchmark_datasets
 from src.benchmark_model.metrics import (
     compute_catalog_gini,
     compute_ece,
@@ -52,6 +47,11 @@ from src.benchmark_model.metrics import (
     compute_mrr,
     compute_ndcg_at_k,
     compute_recall_and_hit_rate_at_k,
+)
+from src.config import (
+    DATA_DIR,
+    MODEL_CONFIG,
+    SELECTED_15_TARGETS,
 )
 
 
@@ -69,11 +69,17 @@ def load_tabdpt_model(device: str = "cuda") -> TabDPTModel:
 
     try:
         weights_path = Path(
-            hf_hub_download(repo_id="Layer6/TabDPT", filename="tabdpt1_3.safetensors", local_files_only=True)
+            hf_hub_download(
+                repo_id="Layer6/TabDPT",
+                filename="tabdpt1_3.safetensors",
+                local_files_only=True,
+            )
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back to a network download
         print("[Model] Downloading TabDPT weights from HuggingFace Hub...")
-        weights_path = Path(hf_hub_download(repo_id="Layer6/TabDPT", filename="tabdpt1_3.safetensors"))
+        weights_path = Path(
+            hf_hub_download(repo_id="Layer6/TabDPT", filename="tabdpt1_3.safetensors")
+        )
 
     print(f"[Model] Loading state dict from {weights_path}...")
     state_dict = load_file(str(weights_path))
@@ -97,7 +103,9 @@ def sample_split_from_pool(
     Extracts exactly n_samples matching the specified context split directly from
     the pre-normalized training tensor pool (86,313 rows).
     """
-    print(f"[Sampler] Building context for '{split_name}' (target: {n_samples} samples)...")
+    print(
+        f"[Sampler] Building context for '{split_name}' (target: {n_samples} samples)..."
+    )
     rng = np.random.default_rng(seed)
 
     # Class-wise indices in pool
@@ -130,7 +138,9 @@ def sample_split_from_pool(
             chosen_indices.extend(rng.choice(c_idxs, size=take, replace=False))
 
         nb_idxs = class_indices[0]
-        chosen_indices.extend(rng.choice(nb_idxs, size=min(len(nb_idxs), n_nb), replace=False))
+        chosen_indices.extend(
+            rng.choice(nb_idxs, size=min(len(nb_idxs), n_nb), replace=False)
+        )
 
     elif split_name == "split_natural_empirical":
         # Raw Santander distribution: ~97% non-purchases (Class 0), ~3% purchases
@@ -138,10 +148,14 @@ def sample_split_from_pool(
         n_nb = n_samples - n_buyers
 
         nb_idxs = class_indices[0]
-        chosen_indices.extend(rng.choice(nb_idxs, size=min(len(nb_idxs), n_nb), replace=False))
+        chosen_indices.extend(
+            rng.choice(nb_idxs, size=min(len(nb_idxs), n_nb), replace=False)
+        )
 
         buyer_idxs = np.where(y_pool > 0)[0]
-        chosen_indices.extend(rng.choice(buyer_idxs, size=min(len(buyer_idxs), n_buyers), replace=False))
+        chosen_indices.extend(
+            rng.choice(buyer_idxs, size=min(len(buyer_idxs), n_buyers), replace=False)
+        )
 
     elif split_name == "split_calibrated_hybrid":
         # 80% non-buyers (4,000), 20% buyers (1,000, ~67 per class)
@@ -150,7 +164,9 @@ def sample_split_from_pool(
         per_class = max(1, n_buyers // 15)
 
         nb_idxs = class_indices[0]
-        chosen_indices.extend(rng.choice(nb_idxs, size=min(len(nb_idxs), n_nb), replace=False))
+        chosen_indices.extend(
+            rng.choice(nb_idxs, size=min(len(nb_idxs), n_nb), replace=False)
+        )
 
         for c in range(1, 16):
             c_idxs = class_indices[c]
@@ -175,7 +191,9 @@ def sample_split_from_pool(
         rare_classes = [3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15]
 
         nb_idxs = class_indices[0]
-        chosen_indices.extend(rng.choice(nb_idxs, size=min(len(nb_idxs), n_nb), replace=False))
+        chosen_indices.extend(
+            rng.choice(nb_idxs, size=min(len(nb_idxs), n_nb), replace=False)
+        )
 
         per_common = max(1, n_common // len(common_classes))
         for c in common_classes:
@@ -193,7 +211,11 @@ def sample_split_from_pool(
         # Recent temporal segment (first 45k rows of context pool correspond to recent purchases)
         recent_cutoff = min(len(y_pool), 45000)
         recent_pool_idxs = np.arange(recent_cutoff)
-        chosen_indices.extend(rng.choice(recent_pool_idxs, size=min(recent_cutoff, n_samples), replace=False))
+        chosen_indices.extend(
+            rng.choice(
+                recent_pool_idxs, size=min(recent_cutoff, n_samples), replace=False
+            )
+        )
 
     elif split_name == "split_archetype_tenure":
         # 50% Cold customers (seniority < 3 months), 50% Warm customers
@@ -204,8 +226,12 @@ def sample_split_from_pool(
         cold_idxs = np.where(cold_mask)[0]
         warm_idxs = np.where(~cold_mask)[0]
 
-        chosen_indices.extend(rng.choice(cold_idxs, size=min(len(cold_idxs), n_cold), replace=False))
-        chosen_indices.extend(rng.choice(warm_idxs, size=min(len(warm_idxs), n_warm), replace=False))
+        chosen_indices.extend(
+            rng.choice(cold_idxs, size=min(len(cold_idxs), n_cold), replace=False)
+        )
+        chosen_indices.extend(
+            rng.choice(warm_idxs, size=min(len(warm_idxs), n_warm), replace=False)
+        )
 
     else:
         raise ValueError(f"Unknown split name: {split_name}")
@@ -219,24 +245,34 @@ def sample_split_from_pool(
     elif len(chosen_indices) < n_samples:
         remaining = [i for i in range(len(y_pool)) if i not in set(chosen_indices)]
         need = n_samples - len(chosen_indices)
-        chosen_indices = np.concatenate([chosen_indices, rng.choice(remaining, size=need, replace=False)])
+        chosen_indices = np.concatenate(
+            [chosen_indices, rng.choice(remaining, size=need, replace=False)]
+        )
 
     X_ctx = X_pool[chosen_indices]
     y_ctx = y_pool[chosen_indices]
 
     unique_classes = len(np.unique(y_ctx))
-    print(f"  [Sampler] '{split_name}' produced {len(y_ctx)} rows across {unique_classes} unique classes.")
+    print(
+        f"  [Sampler] '{split_name}' produced {len(y_ctx)} rows across {unique_classes} unique classes."
+    )
     return X_ctx, y_ctx
 
 
-def rank_products(probs: np.ndarray, held_products: list[list[str]], top_k: int = 7) -> list[list[str]]:
+def rank_products(
+    probs: np.ndarray, held_products: list[list[str]], top_k: int = 7
+) -> list[list[str]]:
     """Orders classes 1..15 by descending probability, strictly filtering held products."""
     all_recs = []
     for i in range(len(probs)):
         held_set = set(held_products[i]) if i < len(held_products) else set()
         product_probs = probs[i, 1:16]  # classes 1..15
         order = np.argsort(-product_probs)
-        recs = [SELECTED_15_TARGETS[idx] for idx in order if SELECTED_15_TARGETS[idx] not in held_set]
+        recs = [
+            SELECTED_15_TARGETS[idx]
+            for idx in order
+            if SELECTED_15_TARGETS[idx] not in held_set
+        ]
         all_recs.append(recs[:top_k])
     return all_recs
 
@@ -362,7 +398,9 @@ def evaluate_split_metrics(
     }
 
 
-def generate_verdict_markdown(results: list[dict], baseline_name: str = "baseline_default") -> str:
+def generate_verdict_markdown(
+    results: list[dict], baseline_name: str = "baseline_default"
+) -> str:
     """Produces the publication-ready Markdown comparison table with a definitive YES/NO verdict."""
     baseline = next((r for r in results if r["split_name"] == baseline_name), None)
     if baseline is None:
@@ -392,7 +430,11 @@ def generate_verdict_markdown(results: list[dict], baseline_name: str = "baselin
         "Encode Time",
     ]
     md.append("| " + " | ".join(headers) + " |")
-    md.append("| " + " | ".join([":---" if i == 0 else ":---:" for i in range(len(headers))]) + " |")
+    md.append(
+        "| "
+        + " | ".join([":---" if i == 0 else ":---:" for i in range(len(headers))])
+        + " |"
+    )
 
     # Track winners
     best_map7 = max(r["map7"] for r in results)
@@ -405,10 +447,16 @@ def generate_verdict_markdown(results: list[dict], baseline_name: str = "baselin
 
     for r in results:
         is_base = r["split_name"] == baseline_name
-        name_str = f"**{r['split_name']}** (Baseline)" if is_base else f"**{r['split_name']}**"
+        name_str = (
+            f"**{r['split_name']}** (Baseline)" if is_base else f"**{r['split_name']}**"
+        )
 
         m7 = f"**{r['map7']:.4f}**" if r["map7"] == best_map7 else f"{r['map7']:.4f}"
-        cold = f"**{r['cold_map7']:.4f}**" if r["cold_map7"] == best_cold else f"{r['cold_map7']:.4f}"
+        cold = (
+            f"**{r['cold_map7']:.4f}**"
+            if r["cold_map7"] == best_cold
+            else f"{r['cold_map7']:.4f}"
+        )
         b1 = (
             f"**{r['buyer_top1_acc']:.1f}%**"
             if r["buyer_top1_acc"] == best_buyer_top1
@@ -419,12 +467,20 @@ def generate_verdict_markdown(results: list[dict], baseline_name: str = "baselin
             if r["non_buyer_top1_acc"] == best_nb_top1
             else f"{r['non_buyer_top1_acc']:.1f}%"
         )
-        h7 = f"**{r['hit_rate7']:.1f}%**" if r["hit_rate7"] == best_hit7 else f"{r['hit_rate7']:.1f}%"
+        h7 = (
+            f"**{r['hit_rate7']:.1f}%**"
+            if r["hit_rate7"] == best_hit7
+            else f"{r['hit_rate7']:.1f}%"
+        )
         rec7 = f"{r['recall7']:.4f}"
         nd7 = f"{r['ndcg7']:.4f}"
         mr = f"{r['mrr']:.4f}"
         ec = f"**{r['ece']:.4f}**" if r["ece"] == best_ece else f"{r['ece']:.4f}"
-        gi = f"**{r['catalog_gini']:.4f}**" if r["catalog_gini"] == best_gini else f"{r['catalog_gini']:.4f}"
+        gi = (
+            f"**{r['catalog_gini']:.4f}**"
+            if r["catalog_gini"] == best_gini
+            else f"{r['catalog_gini']:.4f}"
+        )
         et = f"{r['encode_time_sec']:.1f}s"
 
         row = [name_str, m7, cold, b1, nb1, h7, rec7, nd7, mr, ec, gi, et]
@@ -439,13 +495,19 @@ def generate_verdict_markdown(results: list[dict], baseline_name: str = "baselin
         cold_delta = r["cold_map7"] - baseline["cold_map7"]
         buyer_delta = r["buyer_top1_acc"] - baseline["buyer_top1_acc"]
 
-        if map_delta > 0.005 or cold_delta > 0.02 or (buyer_delta > 2.0 and map_delta >= -0.01):
-            superior_splits.append({
-                "name": r["split_name"],
-                "map_delta": map_delta,
-                "cold_delta": cold_delta,
-                "buyer_delta": buyer_delta,
-            })
+        if (
+            map_delta > 0.005
+            or cold_delta > 0.02
+            or (buyer_delta > 2.0 and map_delta >= -0.01)
+        ):
+            superior_splits.append(
+                {
+                    "name": r["split_name"],
+                    "map_delta": map_delta,
+                    "cold_delta": cold_delta,
+                    "buyer_delta": buyer_delta,
+                }
+            )
 
     md.append("\n---\n")
     md.append("## 🏆 Empirical Verdict\n")
@@ -460,7 +522,9 @@ def generate_verdict_markdown(results: list[dict], baseline_name: str = "baselin
                 f"$\\Delta$ Buyer Top-1: **{s['buyer_delta']:+.1f}%**"
             )
     else:
-        md.append("> ### **VERDICT: NO — The current baseline split remains optimal.**\n")
+        md.append(
+            "> ### **VERDICT: NO — The current baseline split remains optimal.**\n"
+        )
         md.append(
             f"> None of the candidate splits demonstrated statistically significant gains over `baseline_default` "
             f"(MAP@7 = {baseline['map7']:.4f}, Hit Rate@7 = {baseline['hit_rate7']:.1f}%)."
@@ -472,11 +536,23 @@ def generate_verdict_markdown(results: list[dict], baseline_name: str = "baselin
 def main():
     parser = argparse.ArgumentParser(description="Context Split Experiment for TabDPT")
     parser.add_argument(
-        "--n-context", type=int, default=5000, help="Number of context samples per split (default 5000)"
+        "--n-context",
+        type=int,
+        default=5000,
+        help="Number of context samples per split (default 5000)",
     )
-    parser.add_argument("--eval-samples", type=int, default=5000, help="Number of test queries (default 5000)")
-    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
-    parser.add_argument("--smoke-test", action="store_true", help="Quick local test with small cohort")
+    parser.add_argument(
+        "--eval-samples",
+        type=int,
+        default=5000,
+        help="Number of test queries (default 5000)",
+    )
+    parser.add_argument(
+        "--device", type=str, default="auto", choices=["auto", "cuda", "cpu"]
+    )
+    parser.add_argument(
+        "--smoke-test", action="store_true", help="Quick local test with small cohort"
+    )
     args = parser.parse_args()
 
     if args.smoke_test:
@@ -488,16 +564,24 @@ def main():
     if args.device == "auto":
         args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  TabDPT Context Split & Composition Optimization Experiment")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print(f"  Device:           {args.device}")
     print(f"  Context Budget:   {args.n_context} samples per split")
     print(f"  Evaluation Scale: {args.eval_samples} test queries")
-    print("================================================================================\n")
+    print(
+        "================================================================================\n"
+    )
 
     # 1. Prepare benchmark datasets (loads context.pt and y.pt)
-    print(f"[Data] Loading context pool and test cohort ({args.eval_samples} queries)...")
+    print(
+        f"[Data] Loading context pool and test cohort ({args.eval_samples} queries)..."
+    )
     X_train_pool, y_train_pool, test_cohort = prepare_benchmark_datasets(
         train_ratio=0.8,
         eval_sample_size=args.eval_samples,
@@ -526,9 +610,13 @@ def main():
 
     # 4. Execute Evaluation Loop
     for split_name in splits:
-        print("\n================================================================================")
+        print(
+            "\n================================================================================"
+        )
         print(f"  Running Split Evaluation: {split_name}")
-        print("================================================================================")
+        print(
+            "================================================================================"
+        )
 
         # Sample split from pool
         X_ctx, y_ctx = sample_split_from_pool(
@@ -588,7 +676,9 @@ def main():
     try:
         print("\n" + md_report)
     except UnicodeEncodeError:
-        print("\n[Output] Full Markdown report successfully generated and saved to file.")
+        print(
+            "\n[Output] Full Markdown report successfully generated and saved to file."
+        )
 
 
 if __name__ == "__main__":

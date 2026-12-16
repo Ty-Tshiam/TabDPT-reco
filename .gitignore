@@ -44,3 +44,11 @@ catboost_info/
 # MLflow Tracking & Registry
 mlruns/
 mlflow.db
+# CI test artifacts
+coverage.xml
+junit/
+.coverage
+
+
+# Vendored TabDPT clone used only for drafting the upstream PR
+docs/pr_kv_cache/TabDPT-inference/

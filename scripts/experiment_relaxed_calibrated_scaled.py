@@ -10,12 +10,11 @@ Explores the new calibrated operating regime on May 2016 holdout:
 
 import json
 import sys
-import time
 from pathlib import Path
+
 import numpy as np
 import torch
-import lightgbm as lgb
-from sklearn.metrics import roc_auc_score, average_precision_score
+from sklearn.metrics import roc_auc_score
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -25,26 +24,22 @@ tabdpt_src = PROJECT_ROOT / "src" / "TabDPT-inference" / "src"
 if tabdpt_src.exists() and str(tabdpt_src) not in sys.path:
     sys.path.insert(0, str(tabdpt_src))
 
-from tabdpt.model import TabDPTModel
-from src.config import (
-    DATA_DIR,
-    INDEX_TO_TARGET,
-    SELECTED_15_TARGETS,
-)
-from src.benchmark_model.data_loader import BenchmarkCohort, prepare_benchmark_datasets
 from scripts.experiment_context_splits import load_tabdpt_model
+from scripts.experiment_distribution_gating import (
+    precompute_rankings,
+)
 from scripts.experiment_frankenstein import (
     run_gpu_forward_pass,
     train_lgbm_gatekeeper,
-)
-from scripts.experiment_distribution_gating import (
-    compute_ap_at_k,
-    precompute_rankings,
 )
 from scripts.experiment_may2016_benchmark import (
     evaluate_pipeline_config,
     evaluate_three_tier_metrics,
     load_may2016_cohort,
+)
+from src.benchmark_model.data_loader import prepare_benchmark_datasets
+from src.config import (
+    DATA_DIR,
 )
 
 
@@ -52,17 +47,23 @@ def run_relaxed_calibrated_experiment(device: str = "cuda"):
     output_dir = DATA_DIR / "benchmark_output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  MAXIMUM SCALED CONTEXT (73,968 ROWS) & RELAXED/TIGHTENED CALIBRATION")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print(f"  Device:         {device}")
-    print(f"  Cohort:         May 28, 2016 Holdout (5,000 queries)")
-    print(f"  Context Size:   73,968 rows (16 x 4,623 rows strictly uniform)")
-    print("================================================================================\n")
+    print("  Cohort:         May 28, 2016 Holdout (5,000 queries)")
+    print("  Context Size:   73,968 rows (16 x 4,623 rows strictly uniform)")
+    print(
+        "================================================================================\n"
+    )
 
     # 1. Load May 2016 Cohort
     print("[1/5] Loading May 2016 evaluation cohort...")
-    X_test, y_test, test_cohort = load_may2016_cohort()
+    _X_test, y_test, test_cohort = load_may2016_cohort()
     print(f"  May 2016 cohort loaded: {len(y_test)} queries.\n")
 
     # 2. Load 73,968 Context Tensor
@@ -83,7 +84,7 @@ def run_relaxed_calibrated_experiment(device: str = "cuda"):
         train_ratio=0.8, eval_sample_size=5000, seed=42
     )
     lgbm_model = train_lgbm_gatekeeper(X_train_pool, y_train_pool, seed=42)
-    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :80])[:, 1]
+    p_buy_lgbm = lgbm_model.predict_proba(test_cohort.X[:, :81])[:, 1]
     y_test_bin = (test_cohort.y > 0).astype(int)
     test_auc = float(roc_auc_score(y_test_bin, p_buy_lgbm))
     print(f"  LightGBM ROC-AUC on May 2016: {test_auc:.4f}\n")
@@ -99,7 +100,9 @@ def run_relaxed_calibrated_experiment(device: str = "cuda"):
         device=device,
         batch_size=250,
     )
-    print(f"  73.9k context forward pass completed in {t_infer:.2f}s! Logits shape: {logits_scaled.shape}\n")
+    print(
+        f"  73.9k context forward pass completed in {t_infer:.2f}s! Logits shape: {logits_scaled.shape}\n"
+    )
 
     # 5. Sweep Calibration Matrix
     print("[5/5] Sweeping Relaxed LightGBM + Tightened Gate 1C configurations...")
@@ -131,13 +134,28 @@ def run_relaxed_calibrated_experiment(device: str = "cuda"):
         ("73.9k Context (gamma=0.15, theta_n=7.0, theta_c=2.0)", 0.15, 7.0, 2.0),
         # User proposed: Relaxed gamma=0.20 + Tightened Gate 1C
         ("73.9k Context (gamma=0.20, theta_n=5.0, theta_c=1.5)", 0.20, 5.0, 1.5),
-        ("73.9k Context (gamma=0.20, theta_n=6.0, theta_c=1.8) [Candidate A]", 0.20, 6.0, 1.8),
-        ("73.9k Context (gamma=0.20, theta_n=7.0, theta_c=2.0) [Candidate B]", 0.20, 7.0, 2.0),
+        (
+            "73.9k Context (gamma=0.20, theta_n=6.0, theta_c=1.8) [Candidate A]",
+            0.20,
+            6.0,
+            1.8,
+        ),
+        (
+            "73.9k Context (gamma=0.20, theta_n=7.0, theta_c=2.0) [Candidate B]",
+            0.20,
+            7.0,
+            2.0,
+        ),
         # Relaxed gamma=0.25 + Tightened Gate 1C
         ("73.9k Context (gamma=0.25, theta_n=6.0, theta_c=1.8)", 0.25, 6.0, 1.8),
         ("73.9k Context (gamma=0.25, theta_n=7.0, theta_c=2.0)", 0.25, 7.0, 2.0),
         # Standard gamma=0.30 with tightened theta
-        ("73.9k Context (gamma=0.30, theta_n=6.0, theta_c=1.8) [Candidate C]", 0.30, 6.0, 1.8),
+        (
+            "73.9k Context (gamma=0.30, theta_n=6.0, theta_c=1.8) [Candidate C]",
+            0.30,
+            6.0,
+            1.8,
+        ),
         ("73.9k Context (gamma=0.30, theta_n=7.0, theta_c=2.0)", 0.30, 7.0, 2.0),
         # Ultra Hold gamma=0.40
         ("73.9k Context (gamma=0.40, theta_n=6.0, theta_c=1.8)", 0.40, 6.0, 1.8),
@@ -156,22 +174,29 @@ def run_relaxed_calibrated_experiment(device: str = "cuda"):
         eval_results.append(r)
 
     # Insert previous baseline for direct comparison
-    eval_results.insert(0, {
-        "config_label": "5k Original Baseline (baseline_default, 40% C0)",
-        "non_buyer_top1_acc": 95.34,
-        "buyer_top1_acc": 39.72,
-        "overall_top1_acc": 64.08,
-        "gpu_passes_saved_pct": 0.0,
-        "conditional_alert_map7": 0.8522,
-        "unconditional_cached_map7": 0.7284,
-        "coverage_weighted_map7": 0.4412,
-        "alert_fired_pct": 31.1,
-    })
+    eval_results.insert(
+        0,
+        {
+            "config_label": "5k Original Baseline (baseline_default, 40% C0)",
+            "non_buyer_top1_acc": 95.34,
+            "buyer_top1_acc": 39.72,
+            "overall_top1_acc": 64.08,
+            "gpu_passes_saved_pct": 0.0,
+            "conditional_alert_map7": 0.8522,
+            "unconditional_cached_map7": 0.7284,
+            "coverage_weighted_map7": 0.4412,
+            "alert_fired_pct": 31.1,
+        },
+    )
 
-    print(f"\n{'Configuration':<62} | {'Hold':<6} | {'Sniper':<7} | {'Overall':<7} | {'GPU Saved':<9} | {'Cond MAP@7':<10} | {'Uncond MAP':<10}")
+    print(
+        f"\n{'Configuration':<62} | {'Hold':<6} | {'Sniper':<7} | {'Overall':<7} | {'GPU Saved':<9} | {'Cond MAP@7':<10} | {'Uncond MAP':<10}"
+    )
     print("-" * 135)
     for r in eval_results:
-        print(f"{r['config_label']:<62} | {r['non_buyer_top1_acc']:5.1f}% | {r['buyer_top1_acc']:6.1f}% | {r['overall_top1_acc']:6.1f}% | {r['gpu_passes_saved_pct']:8.1f}% | {r['conditional_alert_map7']:10.4f} | {r['unconditional_cached_map7']:10.4f}")
+        print(
+            f"{r['config_label']:<62} | {r['non_buyer_top1_acc']:5.1f}% | {r['buyer_top1_acc']:6.1f}% | {r['overall_top1_acc']:6.1f}% | {r['gpu_passes_saved_pct']:8.1f}% | {r['conditional_alert_map7']:10.4f} | {r['unconditional_cached_map7']:10.4f}"
+        )
 
     # Save to JSON
     json_path = output_dir / "max_scaled_calibration_results.json"
@@ -189,11 +214,20 @@ def run_relaxed_calibrated_experiment(device: str = "cuda"):
         )
 
     # Save Markdown Report
-    generate_calibration_report(eval_results, output_dir / "max_scaled_calibration_results.md", len(y_ctx), t_infer)
-    print(f"\n[Done] Experiments completed! Results saved to {json_path} and {output_dir / 'max_scaled_calibration_results.md'}.")
+    generate_calibration_report(
+        eval_results,
+        output_dir / "max_scaled_calibration_results.md",
+        len(y_ctx),
+        t_infer,
+    )
+    print(
+        f"\n[Done] Experiments completed! Results saved to {json_path} and {output_dir / 'max_scaled_calibration_results.md'}."
+    )
 
 
-def generate_calibration_report(results: list[dict], out_path: Path, n_ctx: int, infer_time: float):
+def generate_calibration_report(
+    results: list[dict], out_path: Path, n_ctx: int, infer_time: float
+):
     lines = [
         f"# Maximum Scaled Context Benchmark ({n_ctx:,} Rows) & Calibration Frontier",
         "",

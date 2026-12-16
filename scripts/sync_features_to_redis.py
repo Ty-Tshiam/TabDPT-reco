@@ -32,12 +32,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import numpy as np
 import polars as pl
-import torch
 
 from src.config import (
     CLEAN_TEST_PARQUET,
     CLEAN_TRAIN_PARQUET,
-    SELECTED_15_TARGETS,
 )
 from src.features.extractor import extract_customer_features_polars
 from src.features.feature_store import RedisFeatureStore
@@ -68,7 +66,9 @@ def sync_customer(
     store: RedisFeatureStore,
 ) -> bool:
     """Computes and stores features for a single customer."""
-    x_qry, held, metadata = extract_customer_features_polars(customer_id, test_lf, train_lf)
+    x_qry, held, metadata = extract_customer_features_polars(
+        customer_id, test_lf, train_lf
+    )
     if metadata.get("unknown"):
         return False
 
@@ -83,7 +83,9 @@ def sync_customer(
 
 def sync_archetypes(store: RedisFeatureStore):
     """Syncs the 15 curated demo personas."""
-    print(f"\n[Materializer] Syncing {len(CURATED_ARCHETYPES)} curated archetypes to Redis...")
+    print(
+        f"\n[Materializer] Syncing {len(CURATED_ARCHETYPES)} curated archetypes to Redis..."
+    )
     t0 = time.time()
     test_lf = pl.scan_parquet(str(CLEAN_TEST_PARQUET))
     train_lf = pl.scan_parquet(str(CLEAN_TRAIN_PARQUET))
@@ -97,14 +99,20 @@ def sync_archetypes(store: RedisFeatureStore):
             print(f"  [SKIP] Customer {cid} not found in Parquet partitions")
 
     elapsed = time.time() - t0
-    print(f"[Materializer] Successfully synced {synced}/{len(CURATED_ARCHETYPES)} archetypes in {elapsed:.2f}s!")
+    print(
+        f"[Materializer] Successfully synced {synced}/{len(CURATED_ARCHETYPES)} archetypes in {elapsed:.2f}s!"
+    )
 
 
-def sync_test_customers(store: RedisFeatureStore, limit: int | None = None, batch_size: int = 500):
+def sync_test_customers(
+    store: RedisFeatureStore, limit: int | None = None, batch_size: int = 500
+):
     """
     Syncs test evaluation customers into Redis Feature Store.
     """
-    print(f"\n[Materializer] Scanning test evaluation customers from: {CLEAN_TEST_PARQUET}...")
+    print(
+        f"\n[Materializer] Scanning test evaluation customers from: {CLEAN_TEST_PARQUET}..."
+    )
     test_lf = pl.scan_parquet(str(CLEAN_TEST_PARQUET))
     train_lf = pl.scan_parquet(str(CLEAN_TRAIN_PARQUET))
 
@@ -122,10 +130,14 @@ def sync_test_customers(store: RedisFeatureStore, limit: int | None = None, batc
         if sync_customer(cid, test_lf, train_lf, store):
             synced += 1
         if idx % 100 == 0 or idx == total:
-            print(f"  Progress: {idx}/{total} ({idx/total*100:.1f}%) in {time.time() - t0:.1f}s")
+            print(
+                f"  Progress: {idx}/{total} ({idx / total * 100:.1f}%) in {time.time() - t0:.1f}s"
+            )
 
     elapsed = time.time() - t0
-    print(f"[Materializer] Successfully synced {synced} customers in {elapsed:.2f}s ({synced/max(elapsed, 0.001):.1f} cust/sec)!")
+    print(
+        f"[Materializer] Successfully synced {synced} customers in {elapsed:.2f}s ({synced / max(elapsed, 0.001):.1f} cust/sec)!"
+    )
 
 
 def inspect_customer(store: RedisFeatureStore, customer_id: str):
@@ -136,7 +148,9 @@ def inspect_customer(store: RedisFeatureStore, customer_id: str):
     if not exists:
         return
 
-    vector, held, metadata = store.get_customer_features(customer_id, enable_fallback=False)
+    vector, held, metadata = store.get_customer_features(
+        customer_id, enable_fallback=False
+    )
     print(f"Feature Vector Shape: {vector.shape}, Dtype: {vector.dtype}")
     print(f"Non-zero feature count: {np.count_nonzero(vector)}/128")
     print(f"Sample values (first 10): {np.round(vector.flatten()[:10], 4).tolist()}")
@@ -145,7 +159,9 @@ def inspect_customer(store: RedisFeatureStore, customer_id: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Sync Customer Features into Redis Feature Store")
+    parser = argparse.ArgumentParser(
+        description="Sync Customer Features into Redis Feature Store"
+    )
     parser.add_argument(
         "--subset",
         choices=["archetypes", "test"],

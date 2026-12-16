@@ -50,7 +50,11 @@ LGBM_GATEKEEPER_TXT = METADATA_DIR / "lgbm_gatekeeper.txt"
 TENSORS_DIR = DATA_DIR / "tensors"
 CONTEXT_TENSOR_PATH = TENSORS_DIR / "context.pt"
 Y_TENSOR_PATH = TENSORS_DIR / "y.pt"
+CONTEXT_MANIFEST_PATH = TENSORS_DIR / "MANIFEST.json"
 KV_CACHE = TENSORS_DIR / "context_kv_cache.pt"
+# Stage 3 ablation artifacts (never overwrite the production context above)
+CONTEXT_STRATIFIED_TENSOR_PATH = TENSORS_DIR / "context_stratified.pt"
+Y_STRATIFIED_TENSOR_PATH = TENSORS_DIR / "y_stratified.pt"
 MODEL_ARTIFACT = PROJECT_ROOT / "model_repo" / "tabdpt" / "3" / "model.pt"
 
 
@@ -311,8 +315,12 @@ CONSUMER_GROUP = "reco_workers"
 KEY_CUSTOMER_STATE = "customer:{customer_id}:state"
 KEY_CUSTOMER_RECS = "recs:{customer_id}"
 KEY_CUSTOMER_FEATURES = "feature_store:customer:{customer_id}"
+KEY_CUSTOMER_ACQUIRED = "acquired:{customer_id}"
 RECS_TTL_SECONDS = 3600  # 1 hour cache
-FEATURE_STORE_TTL_SECONDS = int(os.getenv("FEATURE_STORE_TTL_SECONDS", str(30 * 86400)))  # 30 days
+ACQUIRED_TTL_SECONDS = 3600  # 1 hour runtime portfolio memory
+FEATURE_STORE_TTL_SECONDS = int(
+    os.getenv("FEATURE_STORE_TTL_SECONDS", str(30 * 86400))
+)  # 30 days
 
 # ==============================================================================
 # Action-to-Product Relevance Mapping (Next Best Action Matrix)

@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
+
 import mlflow
 from mlflow.tracking import MlflowClient
 
@@ -51,6 +53,12 @@ def log_model_run_to_mlflow(
     model_name = record["model_name"]
     family = record.get("family", "Unknown")
 
+    if record.get("status", "ok") != "ok":
+        raise ValueError(
+            f"Cannot log {model_name} to MLflow: status={record.get('status')} "
+            f"({record.get('reason', 'no reason given')})."
+        )
+
     tags = {
         "model_name": model_name,
         "family": family,
@@ -65,19 +73,26 @@ def log_model_run_to_mlflow(
 
     # Model-specific parameters
     if "LightGBM" in model_name:
-        params.update({"n_estimators": 100, "learning_rate": 0.08, "model_type": "gbdt"})
+        params.update(
+            {"n_estimators": 100, "learning_rate": 0.08, "model_type": "gbdt"}
+        )
     elif "CatBoost" in model_name:
         params.update({"iterations": 100, "learning_rate": 0.08, "model_type": "gbdt"})
     elif "RealMLP" in model_name:
-        params.update({"hidden_dim": 256, "num_blocks": 3, "epochs": 12, "batch_size": 512})
+        params.update(
+            {"hidden_dim": 256, "num_blocks": 3, "epochs": 12, "batch_size": 512}
+        )
     elif "TabDPT" in model_name:
-        params.update({
-            "layers": 32,
-            "nhead": 8,
-            "ff_dim": 512,
-            "use_kv_cache": "KV-Cached" in model_name or "Vanilla" not in model_name,
-            "foundation_model": "Layer6/TabDPT",
-        })
+        params.update(
+            {
+                "layers": 32,
+                "nhead": 8,
+                "ff_dim": 512,
+                "use_kv_cache": "KV-Cached" in model_name
+                or "Vanilla" not in model_name,
+                "foundation_model": "Layer6/TabDPT",
+            }
+        )
 
     metric_keys = [
         "map7",
@@ -161,20 +176,29 @@ def register_benchmark_models(
             continue
 
         if "TabDPT" in m_name and "Vanilla" not in m_name:
+            hit_rate = r.get("hit_rate7")
+            gini = r.get("catalog_gini")
+            p99 = r.get("latency_p99_ms")
             mv = client.create_model_version(
                 name=registered_model_name,
                 source=f"runs:/{run_id}/model",
                 run_id=run_id,
                 description=(
-                    f"TabDPT 32-layer in-context foundation model with attention KV-cache. "
-                    f"Top-7 Hit Rate: {r.get('hit_rate7', 99.0)}%, "
-                    f"Catalog Gini: {r.get('catalog_gini', 0.2840)}, "
-                    f"p99 Latency: {r.get('latency_p99_ms', 22.40)}ms."
+                    "TabDPT 32-layer in-context foundation model with attention KV-cache. "
+                    f"Top-7 Hit Rate: {hit_rate}%, "
+                    f"Catalog Gini: {gini}, "
+                    f"p99 Latency: {p99}ms."
                 ),
             )
-            client.set_registered_model_alias(registered_model_name, "champion", str(mv.version))
-            client.set_model_version_tag(registered_model_name, str(mv.version), "status", "production")
-            client.set_model_version_tag(registered_model_name, str(mv.version), "serving_engine", "triton_grpc")
+            client.set_registered_model_alias(
+                registered_model_name, "champion", str(mv.version)
+            )
+            client.set_model_version_tag(
+                registered_model_name, str(mv.version), "status", "production"
+            )
+            client.set_model_version_tag(
+                registered_model_name, str(mv.version), "serving_engine", "triton_grpc"
+            )
             registered_versions["champion"] = str(mv.version)
 
         elif "LightGBM" in m_name:
@@ -184,12 +208,16 @@ def register_benchmark_models(
                 run_id=run_id,
                 description=(
                     f"LightGBM Gradient Boosted Trees baseline. "
-                    f"Overall MAP@7: {r.get('map7', 0.6758)}, "
-                    f"Top-7 Hit Rate: {r.get('hit_rate7', 95.2)}%."
+                    f"Overall MAP@7: {r.get('map7')}, "
+                    f"Top-7 Hit Rate: {r.get('hit_rate7')}%."
                 ),
             )
-            client.set_registered_model_alias(registered_model_name, "challenger", str(mv.version))
-            client.set_model_version_tag(registered_model_name, str(mv.version), "status", "staging")
+            client.set_registered_model_alias(
+                registered_model_name, "challenger", str(mv.version)
+            )
+            client.set_model_version_tag(
+                registered_model_name, str(mv.version), "status", "staging"
+            )
             registered_versions["challenger"] = str(mv.version)
 
     return registered_versions

@@ -1,6 +1,7 @@
 import numpy as np
 import torch
-from src.config import CONTEXT_TENSOR_PATH, Y_TENSOR_PATH
+
+from src.config import Y_TENSOR_PATH
 
 y_full = torch.load(Y_TENSOR_PATH, map_location="cpu").numpy()
 
@@ -47,10 +48,18 @@ is_active_nb_in_test = np.isin(test_indices, nb_test[(nb_test < 81313)])
 
 print("\n--- Accuracy on Test ACTIVE Non-Buyers (Strata 3 & 4) ---")
 print(f"Count: {np.sum(is_active_nb_in_test)}")
-print(f"Uniform Hold Acc:      {np.mean(preds_u[is_active_nb_in_test] == 0) * 100:.2f}%")
-print(f"Frankenstein Hold Acc: {np.mean(preds_f[is_active_nb_in_test] == 0) * 100:.2f}%")
+print(
+    f"Uniform Hold Acc:      {np.mean(preds_u[is_active_nb_in_test] == 0) * 100:.2f}%"
+)
+print(
+    f"Frankenstein Hold Acc: {np.mean(preds_f[is_active_nb_in_test] == 0) * 100:.2f}%"
+)
 
 print("\n--- Accuracy on Test DORMANT Non-Buyers (Strata 5 & 6) ---")
 print(f"Count: {np.sum(is_dormant_nb_in_test)}")
-print(f"Uniform Hold Acc:      {np.mean(preds_u[is_dormant_nb_in_test] == 0) * 100:.2f}%")
-print(f"Frankenstein Hold Acc: {np.mean(preds_f[is_dormant_nb_in_test] == 0) * 100:.2f}%")
+print(
+    f"Uniform Hold Acc:      {np.mean(preds_u[is_dormant_nb_in_test] == 0) * 100:.2f}%"
+)
+print(
+    f"Frankenstein Hold Acc: {np.mean(preds_f[is_dormant_nb_in_test] == 0) * 100:.2f}%"
+)

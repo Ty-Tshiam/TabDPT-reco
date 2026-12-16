@@ -15,14 +15,12 @@ Meters Explored:
 
 import argparse
 import json
-import os
 import sys
 import time
 from pathlib import Path
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 # Resolve project paths
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -33,19 +31,19 @@ if tabdpt_src.exists() and str(tabdpt_src) not in sys.path:
     sys.path.insert(0, str(tabdpt_src))
 
 from tabdpt.model import TabDPTModel
-from src.config import DATA_DIR, INDEX_TO_TARGET, SELECTED_15_TARGETS
+
+from scripts.experiment_context_splits import (
+    load_tabdpt_model,
+    sample_split_from_pool,
+)
 from src.benchmark_model.data_loader import prepare_benchmark_datasets
 from src.benchmark_model.metrics import (
-    compute_ap_at_k,
     compute_map_at_k,
     compute_mrr,
     compute_ndcg_at_k,
     compute_recall_and_hit_rate_at_k,
 )
-from scripts.experiment_context_splits import (
-    load_tabdpt_model,
-    sample_split_from_pool,
-)
+from src.config import DATA_DIR, SELECTED_15_TARGETS
 
 
 def get_raw_logits_and_probs(
@@ -151,7 +149,11 @@ def sweep_ratio_meter(probs: np.ndarray, cohort, thetas: list[float]) -> list[di
         held_set = set(held_products[i])
         prod_probs = probs[i, 1:16]
         order = np.argsort(-prod_probs)
-        recs = [SELECTED_15_TARGETS[idx] for idx in order if SELECTED_15_TARGETS[idx] not in held_set]
+        recs = [
+            SELECTED_15_TARGETS[idx]
+            for idx in order
+            if SELECTED_15_TARGETS[idx] not in held_set
+        ]
         base_recs.append(recs)
 
     for theta in thetas:
@@ -182,7 +184,9 @@ def sweep_ratio_meter(probs: np.ndarray, cohort, thetas: list[float]) -> list[di
     return results
 
 
-def sweep_logit_shift_meter(logits: np.ndarray, cohort, lambdas: list[float]) -> list[dict]:
+def sweep_logit_shift_meter(
+    logits: np.ndarray, cohort, lambdas: list[float]
+) -> list[dict]:
     """Sweeps lambda in: logit(Class 0) += lambda."""
     results = []
     num_queries = len(logits)
@@ -205,7 +209,11 @@ def sweep_logit_shift_meter(logits: np.ndarray, cohort, lambdas: list[float]) ->
             else:
                 prod_probs = shifted_probs[i, 1:16]
                 order = np.argsort(-prod_probs)
-                recs = [SELECTED_15_TARGETS[idx] for idx in order if SELECTED_15_TARGETS[idx] not in held_set]
+                recs = [
+                    SELECTED_15_TARGETS[idx]
+                    for idx in order
+                    if SELECTED_15_TARGETS[idx] not in held_set
+                ]
                 active_recs.append(recs[:7])
 
         m = evaluate_meter_decision(top1_preds, active_recs, cohort)
@@ -228,7 +236,11 @@ def sweep_margin_meter(probs: np.ndarray, cohort, deltas: list[float]) -> list[d
         held_set = set(held_products[i])
         prod_probs = probs[i, 1:16]
         order = np.argsort(-prod_probs)
-        recs = [SELECTED_15_TARGETS[idx] for idx in order if SELECTED_15_TARGETS[idx] not in held_set]
+        recs = [
+            SELECTED_15_TARGETS[idx]
+            for idx in order
+            if SELECTED_15_TARGETS[idx] not in held_set
+        ]
         base_recs.append(recs)
 
     for delta in deltas:
@@ -257,19 +269,29 @@ def sweep_margin_meter(probs: np.ndarray, cohort, deltas: list[float]) -> list[d
     return results
 
 
-def format_results_markdown(ratio_res: list[dict], logit_res: list[dict], margin_res: list[dict]) -> str:
+def format_results_markdown(
+    ratio_res: list[dict], logit_res: list[dict], margin_res: list[dict]
+) -> str:
     """Formats comparison tables and highlights the optimal Pareto operating point."""
     md = []
-    md.append("# 🎛️ Confidence Meter Optimization: Taming 'Do Nothing' vs. Sniper Accuracy\n")
-    md.append("Empirical sweep on **5,000 test evaluation queries** using TabDPT with `split_uniform_classes` ($N_{\\text{ctx}} = 5,000$) "
-              "on NVIDIA RTX 3060 GPU.\n")
+    md.append(
+        "# 🎛️ Confidence Meter Optimization: Taming 'Do Nothing' vs. Sniper Accuracy\n"
+    )
+    md.append(
+        "Empirical sweep on **5,000 test evaluation queries** using TabDPT with `split_uniform_classes` ($N_{\\text{ctx}} = 5,000$) "
+        "on NVIDIA RTX 3060 GPU.\n"
+    )
 
     # Table 1: Ratio Meter Sweep
-    md.append("## 1. Ratio Meter Sweep: $P(\\text{top\\_product}) / P(\\text{Class 0}) \\ge \\theta$\n")
-    md.append("| Setting ($\\theta$) | Non-Buyer Hold Acc (Do Nothing) | Active Buyer Top-1 (Sniper) | Overall Top-1 Acc | Overall MAP@7 | Cold MAP@7 | Hit Rate@7 | Suppression Rate |")
+    md.append(
+        "## 1. Ratio Meter Sweep: $P(\\text{top\\_product}) / P(\\text{Class 0}) \\ge \\theta$\n"
+    )
+    md.append(
+        "| Setting ($\\theta$) | Non-Buyer Hold Acc (Do Nothing) | Active Buyer Top-1 (Sniper) | Overall Top-1 Acc | Overall MAP@7 | Cold MAP@7 | Hit Rate@7 | Suppression Rate |"
+    )
     md.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
     for r in ratio_res:
-        suppression = f"{100.0 - (r['overall_top1_acc']):.1f}%"
+        f"{100.0 - (r['overall_top1_acc']):.1f}%"
         is_highlight = r.get("theta") in [1.0, 1.5, 2.0, 2.5, 3.0]
         mark = "**" if is_highlight else ""
         row = [
@@ -285,8 +307,12 @@ def format_results_markdown(ratio_res: list[dict], logit_res: list[dict], margin
         md.append("| " + " | ".join(row) + " |")
 
     # Table 2: Logit Prior Shift
-    md.append("\n## 2. Bayesian Logit Shift: $\\text{logit}(\\text{Class 0}) \\mathrel{+}= \\lambda$\n")
-    md.append("| Setting ($\\lambda$) | Non-Buyer Hold Acc (Do Nothing) | Active Buyer Top-1 (Sniper) | Overall Top-1 Acc | Overall MAP@7 | Cold MAP@7 | Hit Rate@7 |")
+    md.append(
+        "\n## 2. Bayesian Logit Shift: $\\text{logit}(\\text{Class 0}) \\mathrel{+}= \\lambda$\n"
+    )
+    md.append(
+        "| Setting ($\\lambda$) | Non-Buyer Hold Acc (Do Nothing) | Active Buyer Top-1 (Sniper) | Overall Top-1 Acc | Overall MAP@7 | Cold MAP@7 | Hit Rate@7 |"
+    )
     md.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: |")
     for r in logit_res:
         is_highlight = r.get("lambda") in [0.0, 1.0, 1.5, 2.0, 2.5]
@@ -303,55 +329,97 @@ def format_results_markdown(ratio_res: list[dict], logit_res: list[dict], margin
         md.append("| " + " | ".join(row) + " |")
 
     # Find the Pareto Sweet Spot: Non-buyer >= 85% with maximum Buyer Top-1
-    candidate_sweet_spots = [r for r in ratio_res + logit_res if r["non_buyer_top1_acc"] >= 85.0]
-    best_sweet = max(candidate_sweet_spots, key=lambda x: x["buyer_top1_acc"]) if candidate_sweet_spots else None
+    candidate_sweet_spots = [
+        r for r in ratio_res + logit_res if r["non_buyer_top1_acc"] >= 85.0
+    ]
+    best_sweet = (
+        max(candidate_sweet_spots, key=lambda x: x["buyer_top1_acc"])
+        if candidate_sweet_spots
+        else None
+    )
 
-    candidate_conservative = [r for r in ratio_res + logit_res if r["non_buyer_top1_acc"] >= 92.0]
-    best_cons = max(candidate_conservative, key=lambda x: x["buyer_top1_acc"]) if candidate_conservative else None
+    candidate_conservative = [
+        r for r in ratio_res + logit_res if r["non_buyer_top1_acc"] >= 92.0
+    ]
+    best_cons = (
+        max(candidate_conservative, key=lambda x: x["buyer_top1_acc"])
+        if candidate_conservative
+        else None
+    )
 
     md.append("\n---\n")
     md.append("## 🏆 The Optimal Sweet Spot (Pareto Frontier)\n")
     if best_sweet:
-        md.append(f"> ### **Balanced Production Sweet Spot: `{best_sweet['meter_type']} ({best_sweet['parameter']})`**\n")
-        md.append(f"> - **Non-Buyer Hold Accuracy (Do Nothing)**: **{best_sweet['non_buyer_top1_acc']:.1f}%** (eliminates false alarm spam!)\n")
-        md.append(f"> - **Active Buyer Top-1 Sniper Accuracy**: **{best_sweet['buyer_top1_acc']:.1f}%** (preserves sharp ranking!)\n")
+        md.append(
+            f"> ### **Balanced Production Sweet Spot: `{best_sweet['meter_type']} ({best_sweet['parameter']})`**\n"
+        )
+        md.append(
+            f"> - **Non-Buyer Hold Accuracy (Do Nothing)**: **{best_sweet['non_buyer_top1_acc']:.1f}%** (eliminates false alarm spam!)\n"
+        )
+        md.append(
+            f"> - **Active Buyer Top-1 Sniper Accuracy**: **{best_sweet['buyer_top1_acc']:.1f}%** (preserves sharp ranking!)\n"
+        )
         md.append(f"> - **Overall MAP@7**: **{best_sweet['map7']:.4f}**\n")
         md.append(f"> - **Cold MAP@7**: **{best_sweet['cold_map7']:.4f}**\n")
 
     if best_cons and best_cons != best_sweet:
-        md.append(f"> ### **Zero-Friction Guardrail Setting: `{best_cons['meter_type']} ({best_cons['parameter']})`**\n")
-        md.append(f"> - **Non-Buyer Hold Accuracy**: **{best_cons['non_buyer_top1_acc']:.1f}%** (matches baseline hold rate!)\n")
-        md.append(f"> - **Active Buyer Top-1 Sniper Accuracy**: **{best_cons['buyer_top1_acc']:.1f}%**\n")
+        md.append(
+            f"> ### **Zero-Friction Guardrail Setting: `{best_cons['meter_type']} ({best_cons['parameter']})`**\n"
+        )
+        md.append(
+            f"> - **Non-Buyer Hold Accuracy**: **{best_cons['non_buyer_top1_acc']:.1f}%** (matches baseline hold rate!)\n"
+        )
+        md.append(
+            f"> - **Active Buyer Top-1 Sniper Accuracy**: **{best_cons['buyer_top1_acc']:.1f}%**\n"
+        )
 
     return "\n".join(md)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Confidence Meter Optimization for TabDPT")
-    parser.add_argument("--n-context", type=int, default=5000, help="Context size budget")
-    parser.add_argument("--eval-samples", type=int, default=5000, help="Test queries count")
-    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
+    parser = argparse.ArgumentParser(
+        description="Confidence Meter Optimization for TabDPT"
+    )
+    parser.add_argument(
+        "--n-context", type=int, default=5000, help="Context size budget"
+    )
+    parser.add_argument(
+        "--eval-samples", type=int, default=5000, help="Test queries count"
+    )
+    parser.add_argument(
+        "--device", type=str, default="auto", choices=["auto", "cuda", "cpu"]
+    )
     args = parser.parse_args()
 
     if args.device == "auto":
         args.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print("  TabDPT Confidence Meter Sweep: Taming 'Do Nothing' vs Sniper Precision")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
     print(f"  Device:           {args.device}")
     print(f"  Context Budget:   {args.n_context} samples (split_uniform_classes)")
     print(f"  Evaluation Scale: {args.eval_samples} test queries")
-    print("================================================================================\n")
+    print(
+        "================================================================================\n"
+    )
 
     # 1. Load data
-    print(f"[Data] Loading context pool and test cohort ({args.eval_samples} queries)...")
+    print(
+        f"[Data] Loading context pool and test cohort ({args.eval_samples} queries)..."
+    )
     X_train_pool, y_train_pool, test_cohort = prepare_benchmark_datasets(
         train_ratio=0.8,
         eval_sample_size=args.eval_samples,
         seed=42,
     )
-    print(f"[Data] Test cohort ready: {len(test_cohort.y)} queries ({np.sum(test_cohort.is_cold)} cold, {np.sum(~test_cohort.is_cold)} warm)")
+    print(
+        f"[Data] Test cohort ready: {len(test_cohort.y)} queries ({np.sum(test_cohort.is_cold)} cold, {np.sum(~test_cohort.is_cold)} warm)"
+    )
 
     # 2. Sample split_uniform_classes context
     X_ctx, y_ctx = sample_split_from_pool(
@@ -367,7 +435,9 @@ def main():
     model = load_tabdpt_model(device=args.device)
 
     # 4. Run single high-throughput forward pass on GPU
-    print(f"\n[Inference] Running batched inference across {args.eval_samples} queries on {args.device}...")
+    print(
+        f"\n[Inference] Running batched inference across {args.eval_samples} queries on {args.device}..."
+    )
     t0 = time.time()
     raw_logits, raw_probs = get_raw_logits_and_probs(
         model=model,
@@ -377,7 +447,9 @@ def main():
         device=args.device,
         batch_size=250,
     )
-    print(f"[Inference] Inference complete in {time.time() - t0:.2f}s! Logits shape: {raw_logits.shape}")
+    print(
+        f"[Inference] Inference complete in {time.time() - t0:.2f}s! Logits shape: {raw_logits.shape}"
+    )
 
     # 5. Sweep Meters
     print("\n[Sweep] Evaluating Ratio Meter (theta)...")

@@ -1,10 +1,13 @@
 """Unit test suite for TabDPT benchmark models and evaluation metrics."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from src.benchmark_model.base import BaseRecommender
 from src.benchmark_model.data_loader import (
+    BenchmarkCohort,
     load_context_data,
     prepare_benchmark_datasets,
 )
@@ -229,24 +232,82 @@ class TestModels:
         assert probs.shape == (5, 16)
         assert np.allclose(np.sum(probs, axis=1), 1.0, atol=1e-4)
 
-    def test_tabdpt_wrapper_smoke(self, synthetic_data):
+    def test_tabdpt_wrapper_requires_backend(self, synthetic_data, monkeypatch):
+        """Without Triton or local artifacts the wrapper must fail loudly, not fake output."""
+        from src.benchmark_model.models import tabdpt_wrapper
+
+        monkeypatch.setattr(
+            tabdpt_wrapper, "MODEL_ARTIFACT", Path("does/not/exist/model.pt")
+        )
+        monkeypatch.setattr(tabdpt_wrapper, "KV_CACHE", Path("does/not/exist/kv.pt"))
+        monkeypatch.setattr(
+            tabdpt_wrapper, "CONTEXT_TENSOR_PATH", Path("does/not/exist/context.pt")
+        )
+        monkeypatch.setattr(
+            tabdpt_wrapper, "Y_TENSOR_PATH", Path("does/not/exist/y.pt")
+        )
+
+        X, y = synthetic_data
+        model = tabdpt_wrapper.TabDPTKVCacheRecommender(triton_url="localhost:1")
+        with pytest.raises(tabdpt_wrapper.TabDPTUnavailableError):
+            model.fit(X, y)
+        with pytest.raises(tabdpt_wrapper.TabDPTUnavailableError):
+            model.predict_proba(X[:5])
+
+    def test_tabdpt_wrapper_with_injected_predictor(self, synthetic_data):
+        """The plumbing (padding, shape, normalization) is testable without the model."""
         from src.benchmark_model.models.tabdpt_wrapper import (
             TabDPTKVCacheRecommender,
             TabDPTVanillaRecommender,
         )
 
-        X, y = synthetic_data
-        kv_model = TabDPTKVCacheRecommender()
-        kv_model.fit(X, y)
-        probs_kv = kv_model.predict_proba(X[:5])
-        assert probs_kv.shape == (5, 16)
-        assert np.allclose(np.sum(probs_kv, axis=1), 1.0, atol=1e-4)
+        def fake_predictor(X: np.ndarray) -> np.ndarray:
+            probs = np.full((len(X), 16), 1.0 / 16.0, dtype=np.float32)
+            probs[:, 0] += 0.5
+            probs /= probs.sum(axis=1, keepdims=True)
+            return probs
 
-        vanilla_model = TabDPTVanillaRecommender()
-        vanilla_model.fit(X, y)
-        probs_vanilla = vanilla_model.predict_proba(X[:5])
-        assert probs_vanilla.shape == (5, 16)
-        assert np.allclose(np.sum(probs_vanilla, axis=1), 1.0, atol=1e-4)
+        X, y = synthetic_data
+        for cls in (TabDPTKVCacheRecommender, TabDPTVanillaRecommender):
+            model = cls(predictor=fake_predictor)
+            model.fit(X, y)
+            probs = model.predict_proba(X[:5])
+            assert probs.shape == (5, 16)
+            assert np.allclose(np.sum(probs, axis=1), 1.0, atol=1e-5)
+
+    def test_evaluator_records_unavailable_model(self, synthetic_data):
+        """An unavailable backend yields status='unavailable' and no metrics."""
+        from src.benchmark_model.evaluator import BenchmarkEvaluator
+        from src.benchmark_model.models.tabdpt_wrapper import TabDPTUnavailableError
+
+        class UnavailableModel(BaseRecommender):
+            def __init__(self):
+                super().__init__("TabDPT (KV-Cached)", "Foundation Model (KV-Cache)")
+
+            def fit(self, X, y):
+                raise TabDPTUnavailableError("no backend")
+
+            def predict_proba(self, X):
+                raise TabDPTUnavailableError("no backend")
+
+        X, y = synthetic_data
+        cohort = BenchmarkCohort(
+            X=X[:10],
+            y=y[:10],
+            held_products=[[] for _ in range(10)],
+            actual_products=[[] for _ in range(10)],
+            is_cold=np.zeros(10, dtype=bool),
+            feature_names=[f"feat_{i}" for i in range(X.shape[1])],
+        )
+        results = BenchmarkEvaluator([UnavailableModel()]).evaluate(
+            X, y, cohort, latency_samples=2
+        )
+
+        assert len(results) == 1
+        assert results[0]["status"] == "unavailable"
+        assert "no backend" in results[0]["reason"]
+        assert "map7" not in results[0]
+        assert "latency_p99_ms" not in results[0]
 
 
 class TestDataLoader:
@@ -254,9 +315,9 @@ class TestDataLoader:
 
     def test_context_data_loading(self):
         X, y = load_context_data()
-        assert X.shape[0] in (73968, 91313)
-        assert X.shape[1] == 128
-        assert y.shape[0] in (73968, 91313)
+        assert X.shape == (73968, 128)
+        assert y.shape == (73968,)
+        assert np.bincount(y, minlength=16).tolist() == [4623] * 16
 
     def test_prepare_benchmark_datasets(self):
         X_tr, y_tr, cohort = prepare_benchmark_datasets(
@@ -309,4 +370,3 @@ class TestMLflowLogger:
         )
         assert "champion" in versions
         assert versions["champion"] == "1"
-

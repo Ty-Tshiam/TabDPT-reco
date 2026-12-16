@@ -92,10 +92,10 @@ ssh -p $Port $sshTarget "mkdir -p ${remoteDir}/data/tensors ${remoteDir}/data/me
 scp -O -P $Port docker-compose.yml Dockerfile.worker Dockerfile.frontend .dockerignore requirements.txt "${sshTarget}:${remoteDir}/"
 scp -O -r -P $Port src docs model_repo scripts "${sshTarget}:${remoteDir}/"
 scp -O -P $Port tests/test_triton_grpc.py "${sshTarget}:${remoteDir}/tests/"
-ssh -p $Port $sshTarget "chmod +x ${remoteDir}/scripts/*.sh"
+ssh -p $Port $sshTarget "sed -i 's/\r$//' ${remoteDir}/scripts/*.sh 2>/dev/null || true; chmod +x ${remoteDir}/scripts/*.sh"
 
-# Copy core context prompt tensors (23 MB + 715 KB) & metadata JSON mappings
-scp -O -P $Port data/tensors/context.pt data/tensors/y.pt "${sshTarget}:${remoteDir}/data/tensors/"
+# Copy core context prompt tensors (18.9 MB + 580 KB), manifest, & metadata JSON mappings
+scp -O -P $Port data/tensors/context.pt data/tensors/y.pt data/tensors/MANIFEST.json "${sshTarget}:${remoteDir}/data/tensors/"
 scp -O -P $Port data/metadata/*.json "${sshTarget}:${remoteDir}/data/metadata/"
 
 # Optional / FullStack data sync for test customer dossiers
