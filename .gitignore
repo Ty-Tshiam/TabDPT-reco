@@ -49,6 +49,9 @@ coverage.xml
 junit/
 .coverage
 
+# Local benchmark archive (kept out of git; regenerate with run_benchmark.py)
+data/benchmark_output/archive/
+
 
 # Vendored TabDPT clone used only for drafting the upstream PR
 docs/pr_kv_cache/TabDPT-inference/
