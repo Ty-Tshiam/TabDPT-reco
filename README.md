@@ -96,7 +96,7 @@ flowchart TD
 - **Online Redis Feature Store**:
   - Compact 512-byte base64-encoded binary vectors storing 128-dimensional normalized FP32 features (`feature_store:customer:{id}`).
   - Sub-millisecond point lookups: **0.080 ms mean / 0.073 ms p50 / 0.253 ms p99**, delivering a **1,641× speedup** over on-demand Parquet scanning (0.097 ms vs. 159.5 ms).
-  - Live atomic updates of customer held product portfolios upon 1-click product acquisition.
+  - Live session-scoped portfolio exclusions: a 1-click acquisition masks the product for the current session without mutating the stored lag-1 feature snapshot.
 - **Serving Acceleration via Precomputed KV-Caching**:
   - Drops TabDPT GPU inference latency from 485.4 ms to **18.5 ms** (**26.2× faster**) with zero mathematical loss ($\Delta < 10^{-5}$) by converting per-query context encoding from $O(N_{\text{ctx}} \times N_{\text{layers}})$ to an $O(1)$ precomputed lookup.
   - Accelerates local CPU inference from 2,850 ms to **240.36 ms** (**11.9× faster**).

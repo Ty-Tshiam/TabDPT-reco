@@ -36,6 +36,8 @@ f690bad refactor: standardize the native feature width on 81
 | Single inference | **7c done:** `process_customer_event` returns `probs_16d`; the frontend reuses it and no longer calls TabDPT twice. |
 | Engine ownership | The cascade owns the engine via `get_tabdp_engine()`; the frontend only loads the LightGBM gatekeeper. |
 | README | Provenance note added; fabricated TabDPT gini/PSI/latency/Top-4/Cold cells replaced with `— †`. |
+| ORC gate | Gate candidate is the top **unheld** product (`odds = p_cand / p_0` on raw); all-15-held returns `stage2_all_held_hold`. |
+| Portfolio mask | `src/features/portfolio.py`: session-scoped frontend claims + `acquired:{id}` (1h) for worker events; `update_held_products` deleted. |
 
 ---
 
@@ -74,23 +76,26 @@ f690bad refactor: standardize the native feature width on 81
 - **Minimal fix:** document the enrichment and report both numbers.
 - **Done when:** the README labels the cohort as buyer-enriched and quotes the reweighted bypass.
 
-### P0.6 Fix the ORC gate candidate
-- **Problem:** `process_customer_event()` gates on the raw argmax, which may be a held product, while the recommendation uses the top *unheld* product.
-- **Fix (agreed):** candidate = top **unheld** product; `odds_ratio = p_cand / p_0` on the **original** softmax.
-- **Math note:** re-softmaxing over the masked set is a no-op for the ratio (the normalizer cancels) and distorts absolute probabilities. Do **not** re-softmax.
-- **Edge case:** if all 15 products are held, return a clean hold (current code falls back to a held product).
-- **Done when:** gate candidate == recommended product by construction; all-held handled; tests cover both.
+### P0.6 Fix the ORC gate candidate — **Done**
+- **Problem:** `process_customer_event()` gated on the raw argmax, which may be a held product, while the recommendation used the top *unheld* product.
+- **Fix (shipped):** candidate = top **unheld** product; `odds_ratio = p_cand / p_0` on the **raw** softmax; all-15-held returns a clean `stage2_all_held_hold`; the cascade now returns both the regraded distribution (`probs_16d`) and the raw one (`probs_raw`).
+- **Math note:** regrading over `{do_nothing} | unheld` is a no-op for the ratio (the normaliser cancels). Class 0 must stay in the denominator — dropping it makes the gate fire unconditionally.
+- **Tests:** `tests/test_portfolio_gate.py` covers candidate alignment, acquisitions, all-held, live push, and regrade invariants.
 
 ---
 
 ## P1 — should land before the demo
 
-### P1.1 Runtime acquired set (do not mutate features)
-- **Decision:** do not update the 128-d feature vector or ground truth on a claim.
-- **Fix:** keep `acquired:{customer_id}` (Redis set, TTL) and union it into the held filter:
-  ```python
-  held = set(cached_held) | r.smembers(f"acquired:{customer_id}")
-  ```
+### P1.1 Runtime acquired set (do not mutate features) — **Done**
+- **Decision:** never update the 128-d feature vector or the lag-1 ground truth on a claim.
+- **Implemented:**
+  - `src/features/portfolio.py` owns `acquired:{customer_id}` (Redis SET, 1h TTL).
+  - Frontend claims are **session-scoped**: `st.session_state["claimed_products"]` only,
+    so a page reload unmasks the product and the sidebar stays consistent.
+  - Worker `claim_offer` / `product_acquired` events write the Redis set; the sidebar
+    and inference both union it.
+  - `RedisFeatureStore.update_held_products` **deleted** — it mutated the stored
+    lag-1 mask (and therefore drifted from the feature vector).
 - **Done when:** a just-claimed product cannot be recommended again in the same session.
 
 ### P1.2 README Python version
@@ -183,7 +188,7 @@ so callers never need to re-run Stage 2.
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-Current: `ruff` clean, `format` clean, **76 passed / 1 skipped** (Triton integration).
+Current: `ruff` clean, `format` clean, **82 passed / 1 skipped** (Triton integration).
 
 ## Constraints / decisions to respect
 

@@ -39,6 +39,7 @@ from src.config import (
     TRITON_GRPC_URL,
     get_redis_client,
 )
+from src.features.portfolio import get_acquired_products
 
 LOGO_PATH = _repo_root / "docs" / "TYLOGO.png"
 
@@ -1227,13 +1228,10 @@ def render_offer_modal(product_key: str, action_key: str):
                 st.session_state["claimed_products"] = {}
             if active_cid not in st.session_state["claimed_products"]:
                 st.session_state["claimed_products"][active_cid] = set()
+            # Session-scoped by design: a claim only masks the product for this
+            # browser session and is forgotten on reload. The persisted ground
+            # truth (feature vector + lag-1 holdings) is never mutated.
             st.session_state["claimed_products"][active_cid].add(product_key)
-            try:
-                from src.features.portfolio import add_acquired_product
-
-                add_acquired_product(active_cid, product_key, r_client=get_redis())
-            except Exception:  # noqa: BLE001, S110 - UI mutation is best-effort
-                pass
 
             # Record welcome activation in customer live ledger
             if active_cid:
@@ -1317,12 +1315,14 @@ with st.sidebar:
         claimed = list(
             st.session_state.get("claimed_products", {}).get(active_cust_id, [])
         )
-        all_held = list(dict.fromkeys(held + claimed))
+        acquired = sorted(get_acquired_products(active_cust_id, r_client=get_redis()))
+        new_products = set(claimed) | set(acquired)
+        all_held = list(dict.fromkeys(held + claimed + acquired))
         if all_held:
             held_html = "".join(
                 [
                     f"<span class='product-pill' style='background-color: #DCFCE7; border: 1.5px solid #059669; color: #065F46; font-weight: 700;'>✨ {PRODUCT_METADATA.get(p, {}).get('name', p)} (New)</span>"
-                    if p in claimed
+                    if p in new_products
                     else f"<span class='product-pill'>✓ {PRODUCT_METADATA.get(p, {}).get('name', p)}</span>"
                     for p in all_held
                 ]
@@ -1755,9 +1755,12 @@ with tab_ai:
             gpu_sub = "In-Context Model"
 
         # Hero Card
-        is_already_claimed = top_prod in st.session_state.get(
-            "claimed_products", {}
-        ).get(active_cust_id, set())
+        session_claims = st.session_state.get("claimed_products", {}).get(
+            active_cust_id, set()
+        )
+        is_already_claimed = top_prod in session_claims or top_prod in (
+            get_acquired_products(active_cust_id, r_client=get_redis())
+        )
         claimed_badge = (
             ' &nbsp;|&nbsp; <span style="background: #DCFCE7; color: #065F46; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 0.85rem;">✅ Claimed in Portfolio</span>'
             if is_already_claimed
