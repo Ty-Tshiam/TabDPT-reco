@@ -39,7 +39,7 @@ from src.config import (
     TRITON_GRPC_URL,
     get_redis_client,
 )
-from src.features.portfolio import get_acquired_products
+from src.features.portfolio import chart_share_rows, get_acquired_products
 
 LOGO_PATH = _repo_root / "docs" / "TYLOGO.png"
 
@@ -1090,8 +1090,6 @@ def run_customer_model_inference(
     # Combine lag-1 holdings with session claims and the runtime acquired set.
     # The stored feature vector / ground truth is never mutated: acquired
     # products are excluded at inference time instead.
-    from src.features.portfolio import get_acquired_products
-
     acquired = get_acquired_products(customer_id, r_client=get_redis())
     acquired.update(claimed_tuple)
 
@@ -1922,30 +1920,24 @@ with tab_ai:
                 "Raw model probability in parentheses in the table."
             )
 
-            chart_items = []
-            for k, v in probs_data.items():
-                # The regraded distribution zeroes out held/acquired products;
-                # skip them rather than rendering empty bars. do_nothing is kept.
-                if float(v) <= 0.0:
-                    continue
-                label = (
-                    "⏸️ Do Nothing"
-                    if k == "do_nothing"
-                    else PRODUCT_METADATA.get(k, {}).get("name", k)
+            chart_rows = chart_share_rows(probs_data, top_n=10)
+            if chart_rows:
+                chart_df = pd.DataFrame(
+                    [
+                        {
+                            "Product": (
+                                "⏸️ Do Nothing"
+                                if key == "do_nothing"
+                                else PRODUCT_METADATA.get(key, {}).get("name", key)
+                            ),
+                            "Share of allowed set (%)": pct,
+                        }
+                        for key, pct in chart_rows
+                    ]
                 )
-                chart_items.append(
-                    {
-                        "Product": label,
-                        "Share of allowed set (%)": float(v) * 100,
-                    }
-                )
-
-            chart_df = (
-                pd.DataFrame(chart_items)
-                .sort_values(by="Share of allowed set (%)", ascending=False)
-                .head(10)
-            )
-            st.bar_chart(chart_df.set_index("Product"), color="#059669")
+                st.bar_chart(chart_df.set_index("Product"), color="#059669")
+            else:
+                st.caption("No distribution available for this decision.")
 
     else:
         await_html = (

@@ -17,6 +17,7 @@ import torch
 
 from src.config import (
     ALL_24_PRODUCTS,
+    CONTEXT_MANIFEST_PATH,
     CONTEXT_TENSOR_PATH,
     FEATURES_PARQUET,
     INDEX_TO_TARGET,
@@ -39,14 +40,35 @@ class BenchmarkCohort:
 
 
 def get_feature_column_names() -> list[str]:
-    """Retrieve ordered list of engineered feature names from dataset schema."""
+    """Ordered engineered feature names, resolved without guessing.
+
+    Prefers the checked-in MANIFEST (no parquet needed), then the features
+    parquet schema. Raises rather than returning placeholder names: placeholders
+    silently disable held-product masking and inflate MAP@7.
+    """
+    try:
+        with open(CONTEXT_MANIFEST_PATH, "r") as f:
+            names = json.load(f).get("features", {}).get("names") or []
+        if names:
+            return [str(name) for name in names]
+    except (OSError, ValueError):
+        pass
+
     try:
         lf = pl.scan_parquet(str(FEATURES_PARQUET))
         schema = lf.collect_schema()
-        return [c for c in schema.names() if c not in NON_FEATURE_COLS]
-    except Exception:  # noqa: BLE001
-        # Fallback to standard 81 features if parquet is not directly accessible
-        return [f"feat_{i}" for i in range(81)]
+        names = [c for c in schema.names() if c not in NON_FEATURE_COLS]
+        if names:
+            return names
+    except Exception:  # noqa: BLE001, S110 - parquet is optional when MANIFEST exists
+        pass
+
+    raise RuntimeError(
+        "Unable to resolve engineered feature names: MANIFEST.json has no "
+        "'features.names' and the features parquet is unreadable. Refusing to "
+        "fall back to placeholder names because that silently disables "
+        "held-product masking and inflates MAP@7."
+    )
 
 
 def get_normalization_stats() -> tuple[float, float]:

@@ -149,3 +149,22 @@ def raw_distribution(probs_16d: Iterable[float]) -> dict[str, float]:
     return {
         INDEX_TO_TARGET.get(i, DO_NOTHING): float(probs[i]) for i in range(NUM_CLASSES)
     }
+
+
+def chart_share_rows(
+    distribution: dict[str, float], top_n: int = 10
+) -> list[tuple[str, float]]:
+    """
+    Rows for the "Share of allowed set" chart.
+
+    Drops zeroed (held/acquired) classes, keeps ``do_nothing``, sorts descending
+    by share and truncates to ``top_n``. Returns ``(product_key, percent)`` so
+    the caller owns display labels.
+    """
+    rows = [
+        (key, float(value) * 100.0)
+        for key, value in distribution.items()
+        if float(value) > 0.0
+    ]
+    rows.sort(key=lambda row: row[1], reverse=True)
+    return rows[:top_n]

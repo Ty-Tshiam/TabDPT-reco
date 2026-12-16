@@ -8,6 +8,7 @@ import pytest
 from src.benchmark_model.base import BaseRecommender
 from src.benchmark_model.data_loader import (
     BenchmarkCohort,
+    get_feature_column_names,
     load_context_data,
     prepare_benchmark_datasets,
 )
@@ -370,3 +371,28 @@ class TestMLflowLogger:
         )
         assert "champion" in versions
         assert versions["champion"] == "1"
+
+
+class TestFeatureNameResolution:
+    """The loader must never invent placeholder feature names."""
+
+    def test_resolves_names_from_manifest(self):
+        names = get_feature_column_names()
+
+        assert len(names) == 81
+        assert "has_current_account_lag1" in names
+        assert "is_summer_season" in names
+        assert names[-1] == "is_summer_season"
+
+    def test_raises_instead_of_using_placeholders(self, tmp_path, monkeypatch):
+        missing = tmp_path / "missing.json"
+        monkeypatch.setattr(
+            "src.benchmark_model.data_loader.CONTEXT_MANIFEST_PATH", missing
+        )
+        monkeypatch.setattr(
+            "src.benchmark_model.data_loader.FEATURES_PARQUET",
+            tmp_path / "nope" / "*.parquet",
+        )
+
+        with pytest.raises(RuntimeError, match="placeholder"):
+            get_feature_column_names()

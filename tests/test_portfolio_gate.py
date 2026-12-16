@@ -12,7 +12,9 @@ import pytest
 from src.config import INDEX_TO_TARGET, KEY_CUSTOMER_ACQUIRED, SELECTED_15_TARGETS
 from src.features.portfolio import (
     add_acquired_product,
+    chart_share_rows,
     get_acquired_products,
+    regrade_distribution,
     regrade_vector,
 )
 from src.streaming.event_processor import process_customer_event
@@ -131,6 +133,36 @@ def test_returned_distributions_are_aligned_and_raw():
     assert sum(result["probs_raw"]) == pytest.approx(1.0)
     assert result["probs_raw"][1] == pytest.approx(0.70, rel=1e-5)
     assert result["probs_16d"][1] == 0.0
+
+
+def test_chart_rows_keep_do_nothing_and_drop_excluded():
+    dist = regrade_distribution(_probs(HELD_DOMINANT), [INDEX_TO_TARGET[1]])
+    rows = chart_share_rows(dist)
+    keys = [key for key, _ in rows]
+
+    assert "do_nothing" in keys
+    assert INDEX_TO_TARGET[1] not in keys
+    assert sum(pct for _, pct in rows) == pytest.approx(100.0, rel=1e-5)
+
+    percentages = [pct for _, pct in rows]
+    assert percentages == sorted(percentages, reverse=True)
+
+    payroll_pct = dict(rows)[INDEX_TO_TARGET[2]]
+    assert payroll_pct == pytest.approx(0.05 / 0.30 * 100, rel=1e-5)
+
+
+def test_chart_rows_respect_top_n():
+    dist = {f"product_{i}": 0.01 for i in range(20)}
+    dist["do_nothing"] = 0.5
+    rows = chart_share_rows(dist, top_n=5)
+
+    assert len(rows) == 5
+    assert rows[0][0] == "do_nothing"
+
+
+def test_chart_rows_handle_empty_distribution():
+    assert chart_share_rows({}) == []
+    assert chart_share_rows({"do_nothing": 0.0}) == []
 
 
 def test_acquired_set_persists_with_ttl():
