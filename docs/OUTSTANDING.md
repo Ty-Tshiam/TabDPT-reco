@@ -81,6 +81,12 @@ f690bad refactor: standardize the native feature width on 81
 - **Math note:** regrading over `{do_nothing} | unheld` is a no-op for the ratio (the normaliser cancels). Class 0 must stay in the denominator — dropping it makes the gate fire unconditionally.
 - **Tests:** `tests/test_portfolio_gate.py` covers candidate alignment, acquisitions, all-held, live push, and regrade invariants.
 
+### P0.7 KV-cache parity does not hold at production context
+- **Measured (RTX 3090, 73,968-row context, same weights):** in-process `predict_with_cache` vs `model(x_full)` gives max **|Δp| = 0.157** and a different argmax (6 vs 8). The benchmark shows MAP@7 **0.7123 (cached)** vs **0.8138 (vanilla)**, Δ 0.1015.
+- **Contradicts:** `README.md` "zero mathematical loss (Δ < 10^-5)" and `docs/pr_kv_cache/`. `tests/test_kv_cache.py` only exercises a tiny synthetic model.
+- **Suspects:** `predict_with_cache` normalizes the query with cached context stats while `forward` recomputes `clip_outliers`/`normalize_data`; and/or bf16 accumulation across 32 layers over 74k context.
+- **Impact:** the "identical outputs" claim and the vanilla-vs-cached *accuracy* comparison are not citable. Latency is unaffected (22.94 ms vs 6,753 ms).
+
 ---
 
 ## P1 — should land before the demo
@@ -187,7 +193,7 @@ so callers never need to re-run Stage 2.
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-Current: `ruff` clean, `format` clean, **82 passed / 1 skipped** (Triton integration).
+Current: `ruff` clean, `format` clean, **87 passed / 1 skipped** (Triton integration).
 
 ## Constraints / decisions to respect
 

@@ -15,7 +15,9 @@ Backends, in priority order:
 from __future__ import annotations
 
 import socket
+import sys
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -29,6 +31,12 @@ from src.config import (
     TRITON_GRPC_URL,
     Y_TENSOR_PATH,
 )
+
+# Allow the in-process backend to import the vendored TabDPT package even when
+# it has not been pip-installed (requirements.txt does `-e src/TabDPT-inference`).
+_TABDPT_SRC = Path(__file__).resolve().parents[2] / "TabDPT-inference" / "src"
+if _TABDPT_SRC.exists() and str(_TABDPT_SRC) not in sys.path:
+    sys.path.insert(0, str(_TABDPT_SRC))
 
 NUM_CLASSES = 16
 FEATURE_WIDTH = 128
@@ -96,7 +104,10 @@ class TabDPTRecommender(BaseRecommender):
             self.backend = "injected"
             return
 
-        if self._try_triton():
+        # The Triton model repository serves the KV-cached variant only. The
+        # vanilla full-forward variant must run in-process, otherwise it would
+        # silently measure the cached server and the comparison would be fake.
+        if self.use_kv_cache and self._try_triton():
             return
 
         if self._try_local():
@@ -119,9 +130,7 @@ class TabDPTRecommender(BaseRecommender):
         try:
             import tritonclient.grpc as grpcclient
 
-            client = grpcclient.InferenceServerClient(
-                url=self.triton_url, connection_timeout=0.5
-            )
+            client = grpcclient.InferenceServerClient(url=self.triton_url)
             if client.is_server_ready() and client.is_model_ready("tabdpt"):
                 self.client = client
                 self.is_triton_live = True
@@ -192,20 +201,13 @@ class TabDPTRecommender(BaseRecommender):
     def fit(self, X: np.ndarray, y: np.ndarray) -> TabDPTRecommender:
         """TabDPT is pre-trained; ``fit`` only validates the backend and context.
 
-        For the vanilla variant the provided context is retained and re-encoded on
-        every query. For the KV-cached variant the precomputed cache is reused.
+        Both variants use the same production context: the KV-cached variant
+        reuses the precomputed cache, and the vanilla variant keeps the
+        ``context.pt`` / ``y.pt`` rows loaded by ``_try_local`` so the two
+        latencies are measured against an identical context size.
         """
         self._ensure_backend()
         self.training_time_sec = 0.0
-        if self.backend == "local" and not self.use_kv_cache:
-            self._x_ctx = torch.as_tensor(
-                np.asarray(X, dtype=np.float32)[None, ...],
-                device=self.device,
-                dtype=torch.float32,
-            )
-            self._y_ctx = torch.as_tensor(
-                np.asarray(y, dtype=np.int64)[None, ...], device=self.device
-            )
         return self
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
@@ -254,8 +256,10 @@ class TabDPTRecommender(BaseRecommender):
 
     def _predict_local(self, X: np.ndarray) -> np.ndarray:
         X_padded = self._pad(X)
+        # TabDPTModel is an nn.Module, so derive the dtype from its parameters.
+        model_dtype = next(self._model.parameters()).dtype
         x_qry = torch.as_tensor(
-            X_padded, device=self.device, dtype=self._model.dtype
+            X_padded, device=self.device, dtype=model_dtype
         ).unsqueeze(0)
 
         with torch.no_grad():
@@ -268,9 +272,14 @@ class TabDPTRecommender(BaseRecommender):
                 logits = self._model(x_full, self._y_ctx, is_cls=True)
 
         if logits.ndim == 3:
-            logits = logits.squeeze(0)
+            # TabDPT returns (M, 1, F) for queries and (1, M, F) for batches;
+            # collapse whichever dimension is the singleton.
+            if logits.shape[0] == 1:
+                logits = logits.squeeze(0)
+            elif logits.shape[1] == 1:
+                logits = logits.squeeze(1)
         probs = torch.softmax(logits[..., :NUM_CLASSES].float(), dim=-1)
-        return probs.cpu().numpy()
+        return probs.reshape(-1, NUM_CLASSES).cpu().numpy()
 
 
 class TabDPTVanillaRecommender(TabDPTRecommender):

@@ -200,8 +200,10 @@ def format_readme_tables(results: list[dict]) -> str:
                 f"**Δ {delta:{fmt}}{suffix}** |"
             )
         md.append(
-            "| **Logit Equivalence** | Baseline | $\\Delta < 10^{-5}$ | "
-            "Verified by `tests/test_kv_cache.py` |"
+            "| **MAP@7 Agreement** | Baseline | "
+            f"$\\Delta$ {abs(vanilla['map7'] - kv['map7']):.4f} | "
+            "Measured on this cohort; unit-level parity is covered by "
+            "`tests/test_kv_cache.py` |"
         )
         md.append("\n")
     else:
