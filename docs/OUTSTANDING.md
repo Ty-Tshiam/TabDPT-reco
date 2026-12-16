@@ -43,11 +43,10 @@ f690bad refactor: standardize the native feature width on 81
 
 ## P0 — blocks a credible demo
 
-### P0.1 Bring Triton up and materialize artifacts
-- **Why:** every remaining benchmark/cascade number depends on real TabDPT inference.
-- **Need:** `model_repo/tabdpt/3/model.pt` and `data/tensors/context_kv_cache.pt` (gitignored, currently absent).
-- **How:** `python src/save_model.py` on the GPU box (or the Docker `init-model` service), then a reachable `TRITON_GRPC_URL` on port 8001.
-- **Done when:** `python tests/test_triton_grpc.py` passes against the server.
+### P0.1 Bring Triton up and materialize artifacts — **Done**
+- **Built on an RTX 3090** (cc 8.6, bf16): `data/tensors/context_kv_cache.pt` **4.6 GB** and `model_repo/tabdpt/3/model.pt` **121 MB** via `python src/save_model.py`.
+- `tests/test_triton_grpc.py` passes against the live `src/triton_grpc_server.py` on `:8001` (top-1 `pensions`, p=0.1607).
+- **Note:** the artifacts are gitignored and exist only on the GPU box; that container has **no persistent volume**, so they are lost on recycle/destroy.
 
 ### P0.2 Re-run the full benchmark and regenerate artifacts
 - **Why:** `data/benchmark_output/benchmark_results.json` has LightGBM `map7=0.7335`; the README says `0.6758`. Neither is verified, and CatBoost/RealMLP have no checked-in artifact.

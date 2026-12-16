@@ -78,7 +78,7 @@ case "$ACTION" in
         sleep 1
         tmux new-session -d -s "$SESSION_NAME" \
             "cd $REPO_DIR && $PYTHON_BIN src/triton_grpc_server.py 2>&1 | tee $LOG_FILE"
-        echo "Waiting for Triton to bind port 8001 (loading 5.6GB KV-cache)..."
+        echo "Waiting for Triton to bind port 8001 (loading 4.6GB KV-cache)..."
         READY=0
         for i in $(seq 1 45); do
             if grep -q "Triton gRPC Inference Server listening on port 8001" "$LOG_FILE" 2>/dev/null; then

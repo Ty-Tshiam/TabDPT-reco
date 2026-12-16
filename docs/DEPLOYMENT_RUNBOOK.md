@@ -20,7 +20,7 @@ flowchart LR
 
     subgraph Remote_GPU_Server ["Remote Cloud GPU Server"]
         Server["Triton gRPC Service (:8001)"]
-        KVCache[("context_kv_cache.pt (5.6 GB)")]
+        KVCache[("context_kv_cache.pt (4.6 GB)")]
         Model[("model.pt (121 MB)")]
         Server -->|Zero-Copy Fast Lookup| KVCache
         Server -->|Inference on VRAM| Model
@@ -34,7 +34,7 @@ flowchart LR
 When renting an instance on Vast.ai (or any cloud GPU provider):
 
 * **Recommended GPUs:** NVIDIA GeForce RTX 3090 (24GB), RTX 4090 (24GB), RTX A5000 (24GB), or A6000 (48GB).
-* **Disk Space:** Allocate at least **40 GB** of disk space (the context KV-cache is 5.6 GB, plus PyTorch and CUDA libraries).
+* **Disk Space:** Allocate at least **40 GB** of disk space (the context KV-cache is 4.6 GB, plus PyTorch and CUDA libraries).
 * **Template:** Standard PyTorch template (e.g. `pytorch/pytorch` or Ubuntu 22.04 / 24.04 with CUDA 12+).
 * **Connection Info:** Note the provided **Host IP** and **SSH Port** (e.g., `65.108.94.15` and `42749`).
 
@@ -61,7 +61,7 @@ Alternatively, pass them directly via command line:
 2. **Synchronizes project files** (source code, metadata JSONs, model configs, test scripts).
 3. **Uploads core context tensors** (`context.pt` = 18.9 MB, `y.pt` = 580 KB).
 4. **Bootstraps Python dependencies** (`huggingface_hub`, `safetensors`, `scipy`, `scikit-learn`, `omegaconf`, `tritonclient[grpc]`, `tmux`).
-5. **Generates artifacts on the server NVMe** via `save_model.py`: downloads `Layer6/TabDPT` weights and pre-encodes the 5.6 GB KV-cache in ~15 seconds on the GPU.
+5. **Generates artifacts on the server NVMe** via `save_model.py`: downloads `Layer6/TabDPT` weights and pre-encodes the 4.6 GB KV-cache in ~15 seconds on the GPU.
 6. **Launches the persistent gRPC server** in a detached `tmux` session on port `8001`.
 7. **Establishes the local SSH tunnel** (`localhost:8001 -> remote:8001`) and executes `tests/test_triton_grpc.py` to confirm live inference!
 
