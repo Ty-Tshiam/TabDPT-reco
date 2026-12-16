@@ -1,5 +1,10 @@
 # Technical & Architectural Design: KV Caching in TabDPT
 
+> **Measured correction.** The numerical-invariance claim below ($\Delta < 10^{-5}$)
+> was validated only on a tiny synthetic model. At the production 73,968-row
+> context the KV-cached path and the reference full forward differ by up to 0.75 in
+> probability and can flip the argmax. See `docs/OUTSTANDING.md` P0.7.
+
 ## 1. Background & Motivation
 
 TabDPT processes tabular datasets using in-context learning (ICL). The training dataset (context $X_{\text{ctx}}, y_{\text{ctx}}$) and evaluation points (query $X_{\text{qry}}$) are packed along the sequence dimension:

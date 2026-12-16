@@ -1,5 +1,11 @@
 # PR Draft: Context Key-Value Caching for Low-Latency Inference
 
+> **Measured correction.** The parity claim below ($\Delta < 10^{-5}$) was
+> validated only on a tiny synthetic model. At the production 73,968-row context
+> the KV-cached path and the reference full forward differ by up to 0.75 in
+> probability and can flip the argmax. Do not cite parity numbers without
+> re-running at production scale. See `docs/OUTSTANDING.md` P0.7.
+
 ---
 
 ### PR Title:

@@ -1,5 +1,11 @@
 # TabDPT Upstream Pull Request Workspace
 
+> **Measured correction.** The equivalence claim in these documents
+> ($\Delta < 10^{-5}$) was validated only on a tiny synthetic model. At the
+> production 73,968-row context the KV-cached path and the reference full forward
+> differ by up to 0.75 in probability and can flip the argmax. See
+> `docs/OUTSTANDING.md` P0.7.
+
 Welcome to the PR staging workspace for contributing **KV Caching Inference Acceleration** to the official **Layer 6 AI TabDPT** repository ([`layer6ai-labs/TabDPT-inference`](https://github.com/layer6ai-labs/TabDPT-inference)).
 
 ---

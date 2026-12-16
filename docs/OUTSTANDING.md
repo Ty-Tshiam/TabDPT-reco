@@ -89,6 +89,7 @@ f690bad refactor: standardize the native feature width on 81
   - Cache build: `torch.compile(model.encode_context)` did change the encoding (c3 by 0.41, layer-0 K by 0.81) versus eager, but eager-vs-eager is bit-identical (0.0), and the parity gap persists with an eager cache. `save_model.py` now encodes eagerly.
 - **Remaining suspect:** the attention path. Both `forward` and `predict_with_cache` are wrapped in `flash_context` (autocast + forced SDPA backend), but SDPA selects different kernels for a 1-row query versus a 73,969-row sequence. `use_flash=False` is not a usable comparison path (dtype mismatch in `head`).
 - **Impact:** the "identical outputs" claim and the vanilla-vs-cached *accuracy* comparison are not citable. Latency is unaffected (36.56 ms vs 6,754 ms on the same run).
+- **Decision (demo):** accept the cached path as the deployed model and quote only its measured numbers (MAP@7 0.7120, top-1 55.9%); do not claim parity anywhere. Post-demo: force a single SDPA backend (e.g. `sdpa_kernel([SDPBackend.MATH])`) for both paths and re-check; if that closes the gap, re-calibrate gamma/theta because cached outputs would change.
 
 ---
 
