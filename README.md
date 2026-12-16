@@ -84,18 +84,21 @@ PyTorch 2.14.1+cu130.
 
 | Model | MAP@7 | Top-1 | Buyer Top-1 | p99 latency |
 |---|---:|---:|---:|---:|
-| LightGBM | 0.6677 | 51.2% | 50.4% | 1.12 ms |
-| CatBoost | 0.6455 | 48.9% | 47.4% | 0.51 ms |
-| RealMLP | 0.6358 | 46.9% | 45.8% | 3.14 ms |
-| **TabDPT (KV-cached)** | **0.7123** | **56.2%** | **55.1%** | **28.26 ms** |
+| LightGBM | 0.6677 | 51.2% | 50.4% | 2.25 ms |
+| CatBoost | 0.6455 | 48.9% | 47.4% | 0.48 ms |
+| RealMLP | 0.6374 | 47.2% | 45.8% | 5.69 ms |
+| **TabDPT (KV-cached)** | **0.7120** | **55.9%** | **54.9%** | **56.76 ms** |
 
-TabDPT single-query latency, KV-cached: **22.94 ms mean / 20.85 ms p50 /
-27.61 ms p95 / 28.26 ms p99**.
+TabDPT single-query latency, KV-cached: **36.56 ms mean / 34.39 ms p50 /
+48.52 ms p95 / 56.76 ms p99** on the recorded run. An earlier identical run
+measured 22.94 / 20.85 / 27.61 / 28.26 ms, so treat single-query latency as
+roughly **23-37 ms** depending on GPU clocks.
 
 Serving acceleration, same 73,968-row context: a full forward pass (re-encoding
-the context for every query) measures **6,753 ms** mean versus **22.94 ms** for the
-KV-cached path. Note that the two paths are not numerically identical at this
-context size; see `docs/OUTSTANDING.md` P0.7.
+the context for every query) measures **6,754 ms** mean versus **36.56 ms** for the
+KV-cached path on the same run (about 185x; 295x on the faster cached run). The two
+paths are **not** numerically identical at this context size; see
+`docs/OUTSTANDING.md` P0.7.
 
 Feature-store point lookups (local `fakeredis`, `tests/test_feature_store_latency.py`):
 **0.068 ms mean / 0.064 ms p50 / 0.130 ms p99**.
@@ -179,9 +182,10 @@ docker compose up --build
 python -m pytest -q
 ```
 
-Current state: **87 passed, 1 skipped** (the skipped test is the Triton integration
-test, which requires a live server). `ruff check .` and `ruff format --check .` are
-clean.
+Current state: **88 passed** on this machine. The Triton integration test is skipped
+automatically when no server is reachable on `localhost:8001`; the feature-store
+latency test is skipped when the processed parquet is absent. `ruff check .` and
+`ruff format --check .` are clean.
 
 Coverage includes the ORC gate candidate alignment, runtime portfolio masking,
 all-held handling, the regraded chart rows, feature-name resolution, the Redis

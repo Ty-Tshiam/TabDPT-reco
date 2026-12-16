@@ -82,10 +82,13 @@ f690bad refactor: standardize the native feature width on 81
 - **Tests:** `tests/test_portfolio_gate.py` covers candidate alignment, acquisitions, all-held, live push, and regrade invariants.
 
 ### P0.7 KV-cache parity does not hold at production context
-- **Measured (RTX 3090, 73,968-row context, same weights):** in-process `predict_with_cache` vs `model(x_full)` gives max **|Δp| = 0.157** and a different argmax (6 vs 8). The benchmark shows MAP@7 **0.7123 (cached)** vs **0.8138 (vanilla)**, Δ 0.1015.
-- **Contradicts:** `README.md` "zero mathematical loss (Δ < 10^-5)" and `docs/pr_kv_cache/`. `tests/test_kv_cache.py` only exercises a tiny synthetic model.
-- **Suspects:** `predict_with_cache` normalizes the query with cached context stats while `forward` recomputes `clip_outliers`/`normalize_data`; and/or bf16 accumulation across 32 layers over 74k context.
-- **Impact:** the "identical outputs" claim and the vanilla-vs-cached *accuracy* comparison are not citable. Latency is unaffected (22.94 ms vs 6,753 ms).
+- **Measured (RTX 3090, 73,968-row context, same weights):** in-process `predict_with_cache` vs `model(x_full)` gives max **|Δp| 0.17-0.75** across sampled rows, with argmax flips. The benchmark shows MAP@7 **0.7120 (cached)** vs **0.8138 (vanilla)**.
+- **Contradicts:** the former "zero mathematical loss (Δ < 10^-5)" claim and `docs/pr_kv_cache/`. `tests/test_kv_cache.py` only exercises a tiny synthetic model.
+- **Ruled out:**
+  - Normalisation: the cached `stats` and `forward`'s `clip_outliers`/`normalize_data` match to ~1e-6 after rebuilding the cache eagerly.
+  - Cache build: `torch.compile(model.encode_context)` did change the encoding (c3 by 0.41, layer-0 K by 0.81) versus eager, but eager-vs-eager is bit-identical (0.0), and the parity gap persists with an eager cache. `save_model.py` now encodes eagerly.
+- **Remaining suspect:** the attention path. Both `forward` and `predict_with_cache` are wrapped in `flash_context` (autocast + forced SDPA backend), but SDPA selects different kernels for a 1-row query versus a 73,969-row sequence. `use_flash=False` is not a usable comparison path (dtype mismatch in `head`).
+- **Impact:** the "identical outputs" claim and the vanilla-vs-cached *accuracy* comparison are not citable. Latency is unaffected (36.56 ms vs 6,754 ms on the same run).
 
 ---
 

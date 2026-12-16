@@ -80,12 +80,12 @@ def save_model():
     else:
         print("[Model] Encoding context (will cache to disk)...")
         y_ctx, x_ctx = return_tensors()
+        # Encode eagerly. torch.compile changes the bf16 reduction order, and the
+        # iterative outlier masking amplifies that into materially different
+        # stats and K/V (measured max|d| 0.41 in c3 and 0.81 in layer-0 K versus
+        # the eager reference), which breaks parity with the full forward pass.
         with torch.no_grad():
-            if torch.cuda.is_available() and hasattr(torch, "compile"):
-                encode_fn = torch.compile(model.encode_context)
-            else:
-                encode_fn = model.encode_context
-            kv_cache, n_ctx, stats = encode_fn(x_ctx, y_ctx, is_cls=True)
+            kv_cache, n_ctx, stats = model.encode_context(x_ctx, y_ctx, is_cls=True)
 
         torch.save((kv_cache, n_ctx, stats), str(KV_CACHE))
         print(f"[Model] Saved KV cache to {KV_CACHE}")
