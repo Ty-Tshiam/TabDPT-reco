@@ -29,7 +29,7 @@ Comparison between unaccelerated full-sequence forward pass (Vanilla TabDPT) and
 | **p99 Latency** | 6773.58 ms | **56.76 ms** | **119.3× faster** |
 | **Overall MAP@7** | 0.8138 | 0.7120 | **Δ 0.1018** |
 | **Top-7 Hit Rate** | 95.7% | 97.8% | **Δ 2.1%** |
-| **Logit Equivalence** | Baseline | $\Delta < 10^{-5}$ | Verified by `tests/test_kv_cache.py` |
+| **MAP@7 Agreement** | Baseline | $\Delta$ 0.1018 | Measured on this cohort; unit-level parity is covered by `tests/test_kv_cache.py` |
 
 
 <details>

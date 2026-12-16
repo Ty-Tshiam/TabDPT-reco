@@ -75,6 +75,34 @@ loader reads it rather than guessing.
 
 ---
 
+## Engineering highlights
+
+- **100% native Polars offline pipeline** — no Spark/JVM. Stage 1 engineers the 81
+  lag/velocity/bundle/seasonal features; Stage 2 does frequency encoding plus a
+  global z-score; Stage 3 builds the uniform context.
+- **Strictly uniform context** — 16 classes x 4,623 rows = 73,968 rows, chosen so
+  the rarest target class is represented without oversampling. `MANIFEST.json`
+  records shapes, per-class counts, seed, source hash, and a content sha256.
+- **Top-unheld ORC gate** — the gate scores the best product the customer does not
+  already own, so a held 90% product can no longer lend its odds to a 0.9%
+  candidate. All-held customers get a clean hold.
+- **Session-scoped portfolio** — claims mask a product for the current session
+  without touching the stored lag-1 snapshot or the 128-d vector; worker claims use
+  an expiring Redis set.
+- **Online feature store** — 128-d normalized vectors as 512-byte base64 buffers,
+  with transparent Polars fallback on a miss.
+- **KV-cached serving** — 4.6 GB attention cache + 121 MB model, served through a
+  Triton-compatible gRPC endpoint with an in-process fallback.
+- **Reproducible artifacts** — the cache is encoded eagerly (deterministic), and
+  every tensor is hashed in `MANIFEST.json`.
+- **Ops** — MLflow experiment tracking and model registry, Docker Compose for the
+  five-service stack, and a one-command Vast.ai deployment script.
+- **Tests** — 88 passed on this machine, covering the offline stages, feature
+  store, portfolio masking, ORC gate alignment, chart rows, and feature-name
+  resolution.
+
+---
+
 ## Measured results
 
 **Hardware:** NVIDIA RTX 3090 (24 GB), driver 580.159.03, CUDA 13.0,
@@ -82,25 +110,69 @@ PyTorch 2.14.1+cu130.
 **Cohort:** 2,000 evaluation samples drawn from the 73,968-row context.
 **Latency:** single-query, `batch = 1`, 50 samples after warmup.
 
-| Model | MAP@7 | Top-1 | Buyer Top-1 | p99 latency |
-|---|---:|---:|---:|---:|
-| LightGBM | 0.6677 | 51.2% | 50.4% | 2.25 ms |
-| CatBoost | 0.6455 | 48.9% | 47.4% | 0.48 ms |
-| RealMLP | 0.6374 | 47.2% | 45.8% | 5.69 ms |
-| **TabDPT (KV-cached)** | **0.7120** | **55.9%** | **54.9%** | **56.76 ms** |
+### Executive model benchmark
 
-TabDPT single-query latency, KV-cached: **36.56 ms mean / 34.39 ms p50 /
-48.52 ms p95 / 56.76 ms p99** on the recorded run. An earlier identical run
-measured 22.94 / 20.85 / 27.61 / 28.26 ms, so treat single-query latency as
-roughly **23-37 ms** depending on GPU clocks.
+| Model | MAP@7 | Top-7 Hit Rate | Buyer Top-1 | Cold MAP@7 | Catalog Gini | PSI | p99 latency | Training |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| LightGBM | 0.6677 | 95.9% | 50.4% | 0.8508 | 0.1668 | 0.1100 | 2.25 ms | 4.7 s |
+| CatBoost | 0.6455 | 94.6% | 47.4% | 0.8317 | **0.1460** | 0.1869 | **0.48 ms** | 7.1 s |
+| RealMLP | 0.6374 | 95.0% | 45.8% | 0.8410 | 0.1506 | **0.0985** | 5.69 ms | 17.2 s |
+| **TabDPT (KV-cached)** | **0.7120** | **97.8%** | **54.9%** | **0.8704** | 0.1717 | 0.1195 | 56.76 ms | **0.0 s (pre-trained)** |
 
-Serving acceleration, same 73,968-row context: a full forward pass (re-encoding
-the context for every query) measures **6,754 ms** mean versus **36.56 ms** for the
-KV-cached path on the same run (about 185x; 295x on the faster cached run). The two
-paths are **not** numerically identical at this context size; see
-`docs/OUTSTANDING.md` P0.7.
+- TabDPT leads on MAP@7 (0.7120) and Top-7 hit rate (97.8%).
+- CatBoost has the most even catalog spread (Gini 0.1460); RealMLP has the lowest
+  PSI (0.0985) against the training class distribution.
 
-Feature-store point lookups (local `fakeredis`, `tests/test_feature_store_latency.py`):
+### Serving acceleration
+
+Same 73,968-row context, same cohort.
+
+| Metric | Vanilla full forward | KV-cached | Ratio |
+|---|---:|---:|---:|
+| Mean latency | 6,754.46 ms | **36.56 ms** | **184.8x** |
+| p50 latency | 6,764.88 ms | **34.39 ms** | 196.7x |
+| p95 latency | 6,771.85 ms | **48.52 ms** | 139.6x |
+| p99 latency | 6,773.58 ms | **56.76 ms** | 119.3x |
+
+The cached path measured 22.94 ms mean / 28.26 ms p99 on an earlier identical run,
+so treat single-query latency as roughly **23-37 ms** depending on GPU clocks.
+
+> The vanilla and KV-cached paths are **not numerically identical** at this
+> context size (MAP@7 0.8138 vs 0.7120). Compare latency here, not accuracy; see
+> `docs/OUTSTANDING.md` P0.7.
+
+### Ranking performance and cold start
+
+Cold = `< 90 days` of history; warm = `>= 90 days`.
+
+| Model | Warm MAP@7 | Cold MAP@7 | Overall MAP@7 | Warm MAP@4 | Cold MAP@4 | Overall MAP@4 | NDCG@4 | NDCG@5 | NDCG@7 | MRR |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| LightGBM | 0.6562 | 0.8508 | 0.6677 | 0.6343 | 0.8408 | 0.6465 | 0.6947 | 0.7141 | 0.7389 | 0.6677 |
+| CatBoost | 0.6338 | 0.8317 | 0.6455 | 0.6111 | 0.8258 | 0.6238 | 0.6738 | 0.6940 | 0.7190 | 0.6455 |
+| RealMLP | 0.6245 | 0.8410 | 0.6374 | 0.6002 | 0.8348 | 0.6141 | 0.6653 | 0.6859 | 0.7137 | 0.6374 |
+| **TabDPT (KV-cached)** | 0.7021 | 0.8704 | **0.7120** | 0.6836 | 0.8671 | 0.6945 | 0.7413 | 0.7590 | 0.7774 | **0.7120** |
+
+### Coverage, calibration and distribution
+
+| Model | Recall@3 | Hit Rate@3 | Recall@7 | Hit Rate@7 | Catalog Gini | JS Distance | ECE | Active alerts | Silent alerts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| LightGBM | 0.7707 | 77.1% | 0.9589 | 95.9% | 0.1668 | 0.1397 | 0.0301 | 93.0% | 7.0% |
+| CatBoost | 0.7509 | 75.1% | 0.9461 | 94.6% | 0.1460 | 0.1818 | 0.0780 | 91.5% | 8.5% |
+| RealMLP | 0.7472 | 74.7% | 0.9499 | 95.0% | 0.1506 | 0.1322 | **0.0134** | 92.5% | 7.5% |
+| **TabDPT (KV-cached)** | **0.8219** | **82.2%** | **0.9781** | **97.8%** | 0.1717 | 0.1454 | 0.0661 | 92.3% | 7.7% |
+
+### Accuracy and latency profile
+
+| Model | Active buyer Top-1 | Non-buyer hold acc | Overall Top-1 | Mean | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| LightGBM | 50.4% | 64.8% | 51.2% | 1.07 ms | 0.97 ms | 1.20 ms | 2.25 ms |
+| CatBoost | 47.4% | 71.2% | 48.9% | 0.35 ms | 0.35 ms | 0.39 ms | **0.48 ms** |
+| RealMLP | 45.8% | 67.2% | 47.1% | 1.47 ms | 1.29 ms | 1.39 ms | 5.69 ms |
+| **TabDPT (KV-cached)** | **54.9%** | 70.4% | **55.9%** | 36.56 ms | 34.39 ms | 48.52 ms | 56.76 ms |
+
+### Feature store
+
+Point lookups (local `fakeredis`, `tests/test_feature_store_latency.py`):
 **0.068 ms mean / 0.064 ms p50 / 0.130 ms p99**.
 
 Reproduce the model benchmark:
