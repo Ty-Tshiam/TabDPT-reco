@@ -1086,27 +1086,40 @@ def run_customer_model_inference(
     x_qry, held = get_cached_customer_features(customer_id)
     feat_time_ms = (time.time() - t_start) * 1000
 
-    # Combine static historical holdings with newly claimed demo accounts
-    all_held = list(dict.fromkeys(held + list(claimed_tuple)))
+    # Combine lag-1 holdings with session claims and the runtime acquired set.
+    # The stored feature vector / ground truth is never mutated: acquired
+    # products are excluded at inference time instead.
+    from src.features.portfolio import get_acquired_products
+
+    acquired = get_acquired_products(customer_id, r_client=get_redis())
+    acquired.update(claimed_tuple)
 
     t_cascade_start = time.time()
     res = process_customer_event(
         features_native=x_qry,
         action=action,
         lgbm_model=lgbm_model,
-        held_products=all_held,
+        held_products=held,
+        acquired_products=sorted(acquired),
     )
     cascade_time_ms = (time.time() - t_cascade_start) * 1000
 
     # Reuse the Stage 2 probabilities from the cascade. No second TabDPT call:
     # the GPU is invoked exactly once per event (or not at all on a CPU hold).
     probs = res.get("probs_16d")
+    probs_raw = res.get("probs_raw")
     if probs:
         prob_dict = {INDEX_TO_TARGET[i]: float(probs[i]) for i in range(16)}
+        prob_raw_dict = (
+            {INDEX_TO_TARGET[i]: float(probs_raw[i]) for i in range(16)}
+            if probs_raw
+            else {}
+        )
     else:
         prob_dict = {"do_nothing": 1.0 - float(res.get("p_buy", 0.0))}
         if res.get("predicted_product") != "do_nothing":
             prob_dict[res.get("predicted_product")] = float(res.get("p_buy", 0.1))
+        prob_raw_dict = dict(prob_dict)
 
     top_product = res["predicted_product"]
     recos = res["top_7_products"]
@@ -1118,6 +1131,7 @@ def run_customer_model_inference(
         "top_product": top_product,
         "prediction": res["prediction"],
         "prob_dict": prob_dict,
+        "prob_raw_dict": prob_raw_dict,
         "p_buy": float(res["p_buy"]),
         "odds_ratio": float(res["odds_ratio"]),
         "regime": res["regime"],
@@ -1167,6 +1181,7 @@ def execute_pipeline_for_event(customer_id: str, action: str):
         "feat_ms": f"{infer_data['feat_ms']:.2f}",
         "timestamp": now_iso,
         "probabilities": json.dumps(infer_data["prob_dict"]),
+        "probabilities_raw": json.dumps(infer_data["prob_raw_dict"]),
     }
 
     # Publish to Redis streams & cache
@@ -1214,10 +1229,9 @@ def render_offer_modal(product_key: str, action_key: str):
                 st.session_state["claimed_products"][active_cid] = set()
             st.session_state["claimed_products"][active_cid].add(product_key)
             try:
-                from src.features.feature_store import RedisFeatureStore
+                from src.features.portfolio import add_acquired_product
 
-                fs = RedisFeatureStore(redis_client=get_redis())
-                fs.update_held_products(active_cid, product_key)
+                add_acquired_product(active_cid, product_key, r_client=get_redis())
             except Exception:  # noqa: BLE001, S110 - UI mutation is best-effort
                 pass
 
@@ -1668,6 +1682,9 @@ with tab_ai:
             probs_data = {p: (1.0 / (idx + 1)) for idx, p in enumerate(recos_list[:7])}
             probs_data["do_nothing"] = 0.85
 
+        prob_raw_str = data.get("probabilities_raw")
+        probs_raw_data = json.loads(prob_raw_str) if prob_raw_str else dict(probs_data)
+
         p_hold = probs_data.get("do_nothing", 0.0)
         p_act = 1.0 - p_hold
 
@@ -1686,6 +1703,14 @@ with tab_ai:
             status_badge = "<span class='regime-badge-gate'>ORC Gate Hold</span>"
             decision_kpi = "ORC Gate Hold ⏸️"
             decision_sub = "Odds Ratio < θ"
+            gpu_kpi = "🖥️ Invoked RTX 3090"
+            gpu_sub = "73,968 Rows Context"
+        elif regime == "stage2_all_held_hold":
+            card_class = "reco-hero-card-suppressed"
+            status_text = "⏸️ ALL TARGET PRODUCTS ALREADY HELD"
+            status_badge = "<span class='regime-badge-gate'>Portfolio Complete</span>"
+            decision_kpi = "All Held ⏸️"
+            decision_sub = "No recommendable product"
             gpu_kpi = "🖥️ Invoked RTX 3090"
             gpu_sub = "73,968 Rows Context"
         elif regime == "candidate_a_silent_cache":
@@ -1868,12 +1893,20 @@ with tab_ai:
                 else:
                     status_col = f"Rank #{rank} Candidate"
 
+                regraded_pct = probs_data.get(prod_key, 0.0) * 100
+                raw_val = probs_raw_data.get(prod_key)
+                propensity_text = (
+                    f"{regraded_pct:.1f}% (raw {raw_val * 100:.2f}%)"
+                    if raw_val is not None
+                    else f"{regraded_pct:.2f}%"
+                )
+
                 reco_rows.append(
                     {
                         "Rank": f"#{rank}",
                         "Product": f"{p_meta['icon']} {p_meta['name']}",
                         "Category": p_meta["category"],
-                        "Propensity": f"{probs_data.get(prod_key, 0.0) * 100:.2f}%",
+                        "Propensity": propensity_text,
                         "Decision": status_col,
                     }
                 )
@@ -1881,21 +1914,32 @@ with tab_ai:
 
         with col_right:
             st.subheader("📊 Class Propensity Distribution")
+            st.caption(
+                "Regraded over Do Nothing + products you do not own. "
+                "Raw model probability in parentheses in the table."
+            )
 
             chart_items = []
             for k, v in probs_data.items():
-                if k == "do_nothing":
+                # The regraded distribution zeroes out held/acquired products;
+                # skip them rather than rendering empty bars. do_nothing is kept.
+                if float(v) <= 0.0:
                     continue
+                label = (
+                    "⏸️ Do Nothing"
+                    if k == "do_nothing"
+                    else PRODUCT_METADATA.get(k, {}).get("name", k)
+                )
                 chart_items.append(
                     {
-                        "Product": PRODUCT_METADATA.get(k, {}).get("name", k),
-                        "Propensity (%)": float(v) * 100,
+                        "Product": label,
+                        "Share of allowed set (%)": float(v) * 100,
                     }
                 )
 
             chart_df = (
                 pd.DataFrame(chart_items)
-                .sort_values(by="Propensity (%)", ascending=False)
+                .sort_values(by="Share of allowed set (%)", ascending=False)
                 .head(10)
             )
             st.bar_chart(chart_df.set_index("Product"), color="#059669")

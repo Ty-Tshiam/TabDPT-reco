@@ -47,13 +47,18 @@ try:
         RECS_TTL_SECONDS,
         STREAM_CUSTOMER_EVENTS,
         STREAM_RECOMMENDATIONS,
-        TARGET_TO_INDEX,
         TRITON_GRPC_URL,
         TRITON_MODEL_NAME,
         Y_TENSOR_PATH,
         get_redis_client,
     )
     from src.features.feature_store import RedisFeatureStore
+    from src.features.portfolio import (
+        add_acquired_product,
+        allowed_class_indices,
+        get_acquired_products,
+        regrade_vector,
+    )
 except ImportError:
     from config import (
         ACTION_RELEVANCE_MATRIX,
@@ -66,13 +71,18 @@ except ImportError:
         RECS_TTL_SECONDS,
         STREAM_CUSTOMER_EVENTS,
         STREAM_RECOMMENDATIONS,
-        TARGET_TO_INDEX,
         TRITON_GRPC_URL,
         TRITON_MODEL_NAME,
         Y_TENSOR_PATH,
         get_redis_client,
     )
     from features.feature_store import RedisFeatureStore
+    from features.portfolio import (
+        add_acquired_product,
+        allowed_class_indices,
+        get_acquired_products,
+        regrade_vector,
+    )
 
 # ==============================================================================
 # Production Thresholds & Constants (Validated on May 2016 Holdout)
@@ -108,6 +118,13 @@ def pad_and_clip_features(features: np.ndarray) -> np.ndarray:
     elif len(flat) > 128:
         flat = flat[:128]
     return flat.reshape(1, 1, 128)
+
+
+def _named_probs(probs: list[float] | None) -> dict[str, float]:
+    """Converts an index-ordered probability list into a name-keyed dict."""
+    if not probs:
+        return {}
+    return {INDEX_TO_TARGET.get(i, "do_nothing"): float(p) for i, p in enumerate(probs)}
 
 
 def filter_valid_recommendations(
@@ -285,6 +302,7 @@ def process_customer_event(
     lgbm_model: Any,
     tabdpt_model: Any | None = None,
     held_products: list[str] | None = None,
+    acquired_products: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Executes the 3-stage streaming cascade for an incoming customer event:
@@ -302,8 +320,11 @@ def process_customer_event(
         - gpu_skipped: bool (True if Stage 1 intercepted on CPU)
         - p_buy: float (Stage 1 purchase propensity)
         - odds_ratio: float (Stage 2 Gate 1C odds ratio vs Class 0)
-        - probs_16d: list[float] | None (Stage 2 softmax; None when the GPU was skipped)
-        - regime: str ("stage1_cpu_hold", "stage2_gate1c_hold", "candidate_a_silent_cache", "candidate_c_live_push")
+        - probs_16d: list[float] | None (regraded softmax over {do_nothing} | unheld;
+          None when the GPU was skipped)
+        - probs_raw: list[float] | None (raw TabDPT softmax, for audit/display)
+        - regime: str ("stage1_cpu_hold", "stage2_gate1c_hold",
+          "stage2_all_held_hold", "candidate_a_silent_cache", "candidate_c_live_push")
     """
     # -------------------------------------------------------------------------
     # STAGE 1: CPU LightGBM Gatekeeper (<0.002 ms)
@@ -320,6 +341,7 @@ def process_customer_event(
             "p_buy": p_buy,
             "odds_ratio": 0.0,
             "probs_16d": None,
+            "probs_raw": None,
             "regime": "stage1_cpu_hold",
         }
 
@@ -330,27 +352,43 @@ def process_customer_event(
         tabdpt_model = get_tabdp_engine()
     features_128d = pad_and_clip_features(features_native)
     probs_16d = tabdpt_model.predict_proba(features_128d)[0]  # Shape: (16,)
+    probs_raw = [float(p) for p in probs_16d]
 
-    # Extract probabilities for products 1..15
-    prod_probs = probs_16d[1:16]
-    sorted_class_indices = (np.argsort(-prod_probs) + 1).tolist()
+    # Runtime portfolio mask: lag-1 holdings + products claimed during the session
+    excluded = set(held_products or []) | set(acquired_products or [])
+    allowed_indices = allowed_class_indices(excluded)
+    probs_aligned = regrade_vector(probs_raw, excluded)
 
-    # Filter candidate ranking against products already held by customer
-    held_set = set(held_products or [])
-    top_7_products = [
-        INDEX_TO_TARGET[idx]
-        for idx in sorted_class_indices
-        if INDEX_TO_TARGET.get(idx) not in held_set
-    ][:7]
-    top_7_indices = [TARGET_TO_INDEX[p] for p in top_7_products if p in TARGET_TO_INDEX]
+    # Every target product is already owned -> clean hold, nothing to recommend.
+    if not allowed_indices:
+        return {
+            "prediction": 0,
+            "predicted_product": "do_nothing",
+            "top_7_products": [],
+            "top_7_indices": [],
+            "is_active_trigger": False,
+            "gpu_skipped": False,
+            "p_buy": p_buy,
+            "odds_ratio": 0.0,
+            "probs_16d": probs_aligned,
+            "probs_raw": probs_raw,
+            "regime": "stage2_all_held_hold",
+        }
 
-    # Primary candidate product (Class 1..15)
-    cand_prod = int(np.argmax(prod_probs) + 1)
+    # Ranked unheld products (raw probabilities, masked to the allowed set)
+    ranked_indices = sorted(allowed_indices, key=lambda idx: -probs_raw[idx])
+    top_7_indices = ranked_indices[:7]
+    top_7_products = [INDEX_TO_TARGET[idx] for idx in top_7_indices]
+
+    # Gate candidate is the top UNHELD product, so the ORC decision and the
+    # emitted recommendation can never disagree.
+    cand_prod = ranked_indices[0]
     cand_product_name = INDEX_TO_TARGET.get(cand_prod, "unknown")
 
-    # Compute odds ratio against Class 0
-    p_class0 = max(float(probs_16d[0]), 1e-8)
-    odds_ratio = float(probs_16d[cand_prod]) / p_class0
+    # Odds ratio is invariant under the regrade (the normaliser cancels), so it
+    # is computed on the raw softmax and reports the model's own ratio.
+    p_class0 = max(probs_raw[0], 1e-8)
+    odds_ratio = probs_raw[cand_prod] / p_class0
     theta_gate = THETA_NOISY if cand_prod in NOISY_SINKS else THETA_CLEAN
 
     # Odds-Ratio Calibration (ORC) Gate Suppression: override to Class 0 if odds ratio is insufficient
@@ -364,16 +402,16 @@ def process_customer_event(
             "gpu_skipped": False,
             "p_buy": p_buy,
             "odds_ratio": odds_ratio,
-            "probs_16d": probs_16d.tolist(),
+            "probs_16d": probs_aligned,
+            "probs_raw": probs_raw,
             "regime": "stage2_gate1c_hold",
         }
 
     # -------------------------------------------------------------------------
     # STAGE 3: Dual-Gamma + Next-Best-Action Relevance Routing
     # -------------------------------------------------------------------------
-    # Recommend top unheld product if available, else candidate product
-    rec_product = top_7_products[0] if top_7_products else cand_product_name
-    rec_class_idx = TARGET_TO_INDEX.get(rec_product, cand_prod)
+    rec_product = cand_product_name
+    rec_class_idx = cand_prod
 
     is_relevant = bool(product_relavance(rec_product, action))
     is_live_alert = (p_buy >= GAMMA_LIVE) and is_relevant
@@ -387,7 +425,8 @@ def process_customer_event(
         "gpu_skipped": False,
         "p_buy": p_buy,
         "odds_ratio": odds_ratio,
-        "probs_16d": probs_16d.tolist(),
+        "probs_16d": probs_aligned,
+        "probs_raw": probs_raw,
         "regime": "candidate_c_live_push"
         if is_live_alert
         else "candidate_a_silent_cache",
@@ -477,6 +516,7 @@ def run_event_processor():
                         x_qry, held, _metadata = feature_store.get_customer_features(
                             customer_id, enable_fallback=True
                         )
+                        acquired = get_acquired_products(customer_id, r_client=r)
                         feat_time_ms = (time.time() - t_feat) * 1000
 
                         # 2. Execute 3-Stage Cascaded Routing
@@ -486,6 +526,7 @@ def run_event_processor():
                             lgbm_model=lgbm_model,
                             tabdpt_model=tabdpt_engine,
                             held_products=held,
+                            acquired_products=sorted(acquired),
                         )
 
                         # Acknowledge event in Redis stream
@@ -508,21 +549,28 @@ def run_event_processor():
                             "p_buy": f"{result['p_buy']:.4f}",
                             "odds_ratio": f"{result['odds_ratio']:.4f}",
                             "regime": str(result["regime"]),
+                            "probabilities": json.dumps(
+                                _named_probs(result.get("probs_16d"))
+                            ),
+                            "probabilities_raw": json.dumps(
+                                _named_probs(result.get("probs_raw"))
+                            ),
                             "latency_ms": f"{latency_ms:.2f}",
                             "timestamp": now_iso,
                         }
                         publish_reco(stream_payload, r_client=r)
 
-                        # 4. Update held products if an acquisition event occurred
-                        if (
-                            action in ("claim_offer", "product_acquired")
-                            and result["predicted_product"] != "do_nothing"
-                        ):
-                            updated_held = feature_store.update_held_products(
-                                customer_id, result["predicted_product"]
+                        # 4. Record the acquired product in the runtime portfolio set
+                        if action in ("claim_offer", "product_acquired"):
+                            claimed_product = (
+                                payload.get("product") or result["predicted_product"]
+                            )
+                            updated_acquired = add_acquired_product(
+                                customer_id, claimed_product, r_client=r
                             )
                             print(
-                                f"[Worker] Updated held products for {customer_id}: {updated_held}"
+                                f"[Worker] Recorded acquired product for {customer_id}: "
+                                f"{sorted(updated_acquired)}"
                             )
 
                         print(
