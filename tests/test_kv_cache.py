@@ -178,3 +178,51 @@ class TestKVCacheEquivalence:
             # Test stats=None
             out_none = model.predict_with_cache(x_qry, kv_cache, n_ctx, None)
             assert out_none.shape == out_dict.shape
+
+    def test_fp32_stats_prevent_bf16_collapse(self, tiny_tabdpt_model):
+        """bfloat16 models must compute/store preprocessing stats in float32."""
+        model = tiny_tabdpt_model.to(dtype=torch.bfloat16)
+        # Construct an ill-conditioned column mimicking employee_index / small
+        # offsets where bf16 sum/variance over many rows collapses c3_min==c3_max.
+        n_ctx = 1024
+        x_ctx = torch.randn(1, n_ctx, 12, dtype=torch.float32)
+        col0 = torch.tensor([-0.196, -0.140, -0.083, -0.027], dtype=torch.float32)
+        x_ctx[0, :, 0] = col0.repeat(n_ctx // 4)
+        y_ctx = torch.randint(0, 16, (1, n_ctx))
+        x_qry = x_ctx[:, :2, :].clone()
+
+        with torch.no_grad():
+            kv_cache, n_ret, stats = model.encode_context(x_ctx, y_ctx, is_cls=True)
+            out_cache = model.predict_with_cache(x_qry, kv_cache, n_ret, stats)
+            out_full = model(torch.cat([x_ctx, x_qry], dim=1), y_ctx, is_cls=True)
+
+        assert all(v.dtype == torch.float32 for v in stats.values())
+        assert float(stats["c3_min"][0, 0, 0]) < float(stats["c3_max"][0, 0, 0])
+        assert out_cache.shape == out_full.shape
+        assert torch.isfinite(out_cache).all()
+        assert torch.isfinite(out_full).all()
+
+    def test_custom_scale_passed_as_python_float(self, tiny_tabdpt_model, monkeypatch):
+        """SDPA scale must be passed as a Python float computed in float32."""
+        seen_scales = []
+        orig_sdpa = torch.nn.functional.scaled_dot_product_attention
+
+        def spy_sdpa(*args, **kwargs):
+            seen_scales.append(kwargs.get("scale"))
+            return orig_sdpa(*args, **kwargs)
+
+        monkeypatch.setattr(
+            torch.nn.functional, "scaled_dot_product_attention", spy_sdpa
+        )
+        model = tiny_tabdpt_model.to(dtype=torch.bfloat16)
+        x_ctx = torch.randn(1, 20, 12, dtype=torch.float32)
+        y_ctx = torch.randint(0, 16, (1, 20))
+        x_qry = torch.randn(1, 2, 12, dtype=torch.float32)
+
+        with torch.no_grad():
+            kv_cache, n_ret, stats = model.encode_context(x_ctx, y_ctx, is_cls=True)
+            model.predict_with_cache(x_qry, kv_cache, n_ret, stats)
+            model(torch.cat([x_ctx, x_qry], dim=1), y_ctx, is_cls=True)
+
+        assert seen_scales
+        assert all(isinstance(s, float) for s in seen_scales)

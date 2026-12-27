@@ -81,15 +81,14 @@ f690bad refactor: standardize the native feature width on 81
 - **Math note:** regrading over `{do_nothing} | unheld` is a no-op for the ratio (the normaliser cancels). Class 0 must stay in the denominator — dropping it makes the gate fire unconditionally.
 - **Tests:** `tests/test_portfolio_gate.py` covers candidate alignment, acquisitions, all-held, live push, and regrade invariants.
 
-### P0.7 KV-cache parity does not hold at production context
-- **Measured (RTX 3090, 73,968-row context, same weights):** in-process `predict_with_cache` vs `model(x_full)` gives max **|Δp| 0.17-0.75** across sampled rows, with argmax flips. The benchmark shows MAP@7 **0.7120 (cached)** vs **0.8138 (vanilla)**.
-- **Contradicts:** the former "zero mathematical loss (Δ < 10^-5)" claim and `docs/pr_kv_cache/`. `tests/test_kv_cache.py` only exercises a tiny synthetic model.
-- **Ruled out:**
-  - Normalisation: the cached `stats` and `forward`'s `clip_outliers`/`normalize_data` match to ~1e-6 after rebuilding the cache eagerly.
-  - Cache build: `torch.compile(model.encode_context)` did change the encoding (c3 by 0.41, layer-0 K by 0.81) versus eager, but eager-vs-eager is bit-identical (0.0), and the parity gap persists with an eager cache. `save_model.py` now encodes eagerly.
-- **Remaining suspect:** the attention path. Both `forward` and `predict_with_cache` are wrapped in `flash_context` (autocast + forced SDPA backend), but SDPA selects different kernels for a 1-row query versus a 73,969-row sequence. `use_flash=False` is not a usable comparison path (dtype mismatch in `head`).
-- **Impact:** the "identical outputs" claim and the vanilla-vs-cached *accuracy* comparison are not citable. Latency is unaffected (36.56 ms vs 6,754 ms on the same run).
-- **Decision (demo):** accept the cached path as the deployed model and quote only its measured numbers (MAP@7 0.7120, top-1 55.9%); do not claim parity anywhere. Post-demo: force a single SDPA backend (e.g. `sdpa_kernel([SDPBackend.MATH])`) for both paths and re-check; if that closes the gap, re-calibrate gamma/theta because cached outputs would change.
+### P0.7 KV-cache parity does not hold at production context — **Diagnosed & Fixed (see `docs/KV_CACHE_INVESTIGATION.md`)**
+- **Root cause (RTX 3090, 73,968-row context):** Two compounding causes explained the `0.8138` vs `0.7120` gap and `|Δp| = 0.17–0.75`:
+  1. `data_loader.py` leaked **2,000 / 2,000** eval rows into TabDPT's full 73,968-row context (plus **749 / 14,800** exact duplicate rows across `train`/`test`).
+  2. On exact verbatim copies (`eps = 0`), `bfloat16` cuBLAS GEMM batch-shape non-invariance (`q_proj` `(74,040, 512)` vs `(8, 512)` → `0.0078125`, 1 `bf16` ULP) breaks the razor-sharp `6.09×` self-copy lookup (`max|Δp| = 0.5564` at `eps = 0`, collapsing 45× to `0.0122` at `eps = 1e-4`).
+- **Confirmed:** Pure `float32` (`EFFICIENT_ATTENTION`, `73,968` rows) matches to **`max|Δp| = 0.0001` in-context** and **`0.0000` held-out**. Tensor `scale` bug and SDPA backend mismatch are both **ruled out** (`tensor_vs_float_max_diff = 0.0` across all 4 CUDA backends).
+- **Shipped fix:** `float32` preprocessing/stats (`bf16` weights retained), Python `float` SDPA scale, `head` dtype match for `use_flash=False`, eager Triton serving (removed `torch.compile`, which flipped a borderline `M=1` argmax), and zero-overlap benchmark splits/guards.
+- **Measured post-fix (May 2016 hold-out, `n = 2,000`, 0 overlap):** Vanilla `MAP@7 = 0.7744` vs KV-Cached **`0.7747`** (`+0.0067` vs prior `bf16`-stats `0.7680`), `max|Δp| = 0.0281`, `p95|Δp| = 0.0070`, `argmax_agree = 99.55%`, `M=1` p50 `23.2 ms`, cache `4.85 GB`.
+- **Follow-up:** Rebuild `context_kv_cache.pt` / `model.pt` (`python src/save_model.py --force`), re-run `run_benchmark.py --eval-source may2016`, and re-calibrate `gamma`/`theta` thresholds.
 
 ---
 
@@ -197,7 +196,7 @@ so callers never need to re-run Stage 2.
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-Current: `ruff` clean, `format` clean, **87 passed / 1 skipped** (Triton integration).
+Current: `ruff` clean, `format` clean, **91 passed / 1 skipped** (Triton integration).
 
 ## Constraints / decisions to respect
 

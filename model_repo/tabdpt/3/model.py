@@ -49,12 +49,9 @@ class TritonPythonModel:
             str(KV_CACHE), map_location=self.device
         )
 
-        # Optimize inference method with torch.compile if supported
-
-        if torch.cuda.is_available() and hasattr(torch, "compile"):
-            self.predict_fn = torch.compile(self.model.predict_with_cache)
-        else:
-            self.predict_fn = self.model.predict_with_cache
+        # Run eagerly: torch.compile(predict_with_cache) drifted up to |dp|=0.014
+        # (and flipped a borderline M=1 argmax) vs eager on RTX 3090.
+        self.predict_fn = self.model.predict_with_cache
 
     def execute(self, requests):
         """
@@ -67,9 +64,10 @@ class TritonPythonModel:
         # 1. Extract inputs from all requests in this dynamic batch
         for request in requests:
             in_tensor = pb_utils.get_input_tensor_by_name(request, "QUERY_FEATURES")
-            # Convert NumPy -> PyTorch tensor on GPU with target dtype
+            # Keep query in float32 so predict_with_cache applies fp32 stats
+            # before casting to model dtype.
             tensor_gpu = torch.as_tensor(
-                in_tensor.as_numpy(), device=self.device, dtype=self.dtype
+                in_tensor.as_numpy(), device=self.device, dtype=torch.float32
             )
             batch_tensors.append(tensor_gpu)
 

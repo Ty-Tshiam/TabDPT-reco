@@ -112,12 +112,14 @@ class TabDPTModel(nn.Module):
         eval_pos = y_src.shape[0]
         n_think = self.n_thinking_rows
 
-        # preproces features by normalizing and clipping outliers
-        x_src = clip_outliers(x_src, -1 if self.training else eval_pos, n_sigma=self.clip_sigma)
-        x_src = normalize_data(x_src, -1 if self.training else eval_pos)
-        x_src = clip_outliers(x_src, -1 if self.training else eval_pos, n_sigma=self.clip_sigma)
+        # Preprocess features in float32 to prevent bf16 reduction collapse on
+        # large contexts (e.g., 73,968 rows where 22/81 columns distort under bf16).
+        x_fp32 = x_src.float()
+        x_fp32 = clip_outliers(x_fp32, -1 if self.training else eval_pos, n_sigma=self.clip_sigma)
+        x_fp32 = normalize_data(x_fp32, -1 if self.training else eval_pos)
+        x_fp32 = clip_outliers(x_fp32, -1 if self.training else eval_pos, n_sigma=self.clip_sigma)
         # Replace NaN and Inf with 0 (inf can occur from division by zero in normalize_data)
-        x_src = torch.nan_to_num(x_src, nan=0.0, posinf=0.0, neginf=0.0)
+        x_src = torch.nan_to_num(x_fp32, nan=0.0, posinf=0.0, neginf=0.0).to(dtype=self.encoder.weight.dtype)
 
         x_src = self.encoder(x_src)
         src = self.enc_norm(x_src)
@@ -138,8 +140,9 @@ class TabDPTModel(nn.Module):
             residual = layer(src, y_emb, eval_pos + n_think)
             src = src + residual
 
-        # final head
-        pred = self.head(src[eval_pos + n_think :].float())
+        # final head (match head weight dtype so use_flash=False works on bf16 models)
+        head_dtype = self.head[0].weight.dtype
+        pred = self.head(src[eval_pos + n_think :].to(dtype=head_dtype))
         return pred
 
     @flash_context
@@ -166,7 +169,7 @@ class TabDPTModel(nn.Module):
         device = next(self.parameters()).device
         dtype = self.encoder.weight.dtype
 
-        x_ctx = convert_to_torch_tensor(x_ctx).to(device=device, dtype=dtype)
+        x_ctx = convert_to_torch_tensor(x_ctx).to(device=device, dtype=torch.float32)
         y_ctx = convert_to_torch_tensor(y_ctx).to(device=device)
 
         if x_ctx.ndim == 2:
@@ -179,7 +182,8 @@ class TabDPTModel(nn.Module):
         n_ctx = y_ctx.shape[0]
         n_think = self.n_thinking_rows
 
-        # Preprocess context data and record normalization & outlier clipping stats
+        # Compute preprocessing statistics strictly in float32 to avoid bf16
+        # reduction error and column collapse at large context sizes.
         # Step 1: clip outliers
         mask1 = ~torch.isnan(x_ctx)
         mean1 = maskmean(x_ctx, mask1, dim=0)
@@ -206,7 +210,7 @@ class TabDPTModel(nn.Module):
         c3_min = mean3 - cutoff3
         c3_max = mean3 + cutoff3
         x_ctx = torch.clip(x_ctx, c3_min, c3_max)
-        x_ctx = torch.nan_to_num(x_ctx, nan=0.0, posinf=0.0, neginf=0.0)
+        x_ctx = torch.nan_to_num(x_ctx, nan=0.0, posinf=0.0, neginf=0.0).to(dtype=dtype)
 
         stats = {
             "c1_min": c1_min,
@@ -269,7 +273,7 @@ class TabDPTModel(nn.Module):
         device = next(self.parameters()).device
         dtype = self.encoder.weight.dtype
 
-        x_qry = convert_to_torch_tensor(x_qry).to(device=device, dtype=dtype)
+        x_qry = convert_to_torch_tensor(x_qry).to(device=device, dtype=torch.float32)
         if x_qry.ndim == 2:
             x_qry = x_qry.unsqueeze(1)
         elif x_qry.ndim == 3:
@@ -277,7 +281,7 @@ class TabDPTModel(nn.Module):
 
         eval_pos = n_ctx + self.n_thinking_rows
 
-        # Preprocess query features using context stats (supports dict, tuple, or None)
+        # Preprocess query features in float32 using context stats (supports dict, tuple, or None)
         if stats is not None:
             c1_min = c1_max = norm_mean = norm_std = c3_min = c3_max = None
             if isinstance(stats, dict):
@@ -296,21 +300,23 @@ class TabDPTModel(nn.Module):
                     norm_mean, norm_std = stats
 
             if c1_min is not None and c1_max is not None:
-                c1_min = c1_min.to(device=device, dtype=dtype)
-                c1_max = c1_max.to(device=device, dtype=dtype)
+                c1_min = c1_min.to(device=device, dtype=torch.float32)
+                c1_max = c1_max.to(device=device, dtype=torch.float32)
                 x_qry = torch.clip(x_qry, c1_min, c1_max)
 
             if norm_mean is not None and norm_std is not None:
-                norm_mean = norm_mean.to(device=device, dtype=dtype)
-                norm_std = norm_std.to(device=device, dtype=dtype)
+                norm_mean = norm_mean.to(device=device, dtype=torch.float32)
+                norm_std = norm_std.to(device=device, dtype=torch.float32)
                 x_qry = (x_qry - norm_mean) / norm_std
 
             if c3_min is not None and c3_max is not None:
-                c3_min = c3_min.to(device=device, dtype=dtype)
-                c3_max = c3_max.to(device=device, dtype=dtype)
+                c3_min = c3_min.to(device=device, dtype=torch.float32)
+                c3_max = c3_max.to(device=device, dtype=torch.float32)
                 x_qry = torch.clip(x_qry, c3_min, c3_max)
 
             x_qry = torch.nan_to_num(x_qry, nan=0.0, posinf=0.0, neginf=0.0)
+
+        x_qry = x_qry.to(dtype=dtype)
 
         x_qry = self.encoder(x_qry)
         src_qry = self.enc_norm(x_qry)
@@ -321,7 +327,8 @@ class TabDPTModel(nn.Module):
             v = v.to(device=device, dtype=dtype)
             src_qry = layer.forward_query(src_qry, k, v, eval_pos)
 
-        pred = self.head(src_qry.float())
+        head_dtype = self.head[0].weight.dtype
+        pred = self.head(src_qry.to(dtype=head_dtype))
         return pred
 
     @classmethod
@@ -473,9 +480,9 @@ class TransformerEncoderLayer(nn.Module):
         v = v.view(B, eval_pos, self.num_heads, self.head_dim).transpose(1, 2)
 
         q, k = self.q_norm(q), self.k_norm(k)
-        beta = self.get_scale_param(eval_pos, device=q.device, dtype=q.dtype)
+        beta = self.get_scale_param(eval_pos, device=q.device, dtype=torch.float32)
         default_scale = 1.0 / math.sqrt(self.head_dim)
-        custom_scale = default_scale * beta
+        custom_scale = float((default_scale * beta).item())
 
         attn = F.scaled_dot_product_attention(q, k, v, scale=custom_scale).transpose(1, 2)
         attn = attn * gate.unsqueeze(-1)
@@ -521,9 +528,9 @@ class TransformerEncoderLayer(nn.Module):
         v = v.view(B, eval_pos, self.num_heads, self.head_dim).transpose(1, 2)
 
         q, k = self.q_norm(q), self.k_norm(k)
-        beta = self.get_scale_param(eval_pos, device=q.device, dtype=q.dtype)
+        beta = self.get_scale_param(eval_pos, device=q.device, dtype=torch.float32)
         default_scale = 1.0 / math.sqrt(self.head_dim)
-        custom_scale = default_scale * beta
+        custom_scale = float((default_scale * beta).item())
 
         attn = F.scaled_dot_product_attention(q, k, v, scale=custom_scale).transpose(1, 2)
         attn = attn * gate.unsqueeze(-1)
@@ -560,9 +567,9 @@ class TransformerEncoderLayer(nn.Module):
         q = q.view(B, L, self.num_heads, self.head_dim).transpose(1, 2)
         q = self.q_norm(q)
 
-        beta = self.get_scale_param(eval_pos, device=q.device, dtype=q.dtype)
+        beta = self.get_scale_param(eval_pos, device=q.device, dtype=torch.float32)
         default_scale = 1.0 / math.sqrt(self.head_dim)
-        custom_scale = default_scale * beta
+        custom_scale = float((default_scale * beta).item())
 
         attn = F.scaled_dot_product_attention(q, k, v, scale=custom_scale).transpose(1, 2)
         attn = attn * gate.unsqueeze(-1)

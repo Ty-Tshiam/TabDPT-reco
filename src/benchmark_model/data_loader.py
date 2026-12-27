@@ -19,12 +19,27 @@ from src.config import (
     ALL_24_PRODUCTS,
     CONTEXT_MANIFEST_PATH,
     CONTEXT_TENSOR_PATH,
+    DATA_DIR,
     FEATURES_PARQUET,
     INDEX_TO_TARGET,
     NON_FEATURE_COLS,
     NORMALIZATION_STATS_JSON,
     Y_TENSOR_PATH,
 )
+
+MAY2016_COHORT_PATH = DATA_DIR / "processed" / "may2016_eval_cohort.npz"
+
+
+def _row_hashes(X: np.ndarray) -> list[bytes]:
+    """Compute exact float32 byte hashes per row for duplicate/leakage detection."""
+    arr = np.ascontiguousarray(np.asarray(X, dtype=np.float32))
+    return [arr[i].tobytes() for i in range(arr.shape[0])]
+
+
+def compute_row_overlap_count(X_ref: np.ndarray, X_eval: np.ndarray) -> int:
+    """Count how many rows in X_eval match a row in X_ref verbatim (float32 bytes)."""
+    ref_set = set(_row_hashes(X_ref))
+    return sum(h in ref_set for h in _row_hashes(X_eval))
 
 
 @dataclass
@@ -127,19 +142,32 @@ def prepare_benchmark_datasets(
     # num_samples = len(y_full)
     rng = np.random.default_rng(seed)
 
-    # Stratified shuffle split across the 16 classes
-    train_indices = []
-    test_indices = []
+    # Group rows by exact feature-vector hash before splitting so identical X
+    # rows can never land in both X_train and test_cohort (eliminates the
+    # cross-split duplicate leakage present in row-wise splitting).
+    row_hashes = _row_hashes(X_full)
+    hash_to_indices: dict[bytes, list[int]] = {}
+    for idx, h in enumerate(row_hashes):
+        hash_to_indices.setdefault(h, []).append(idx)
+
+    # Stratify unique feature groups by their first occurrence's class label
+    train_indices_list: list[int] = []
+    test_indices_list: list[int] = []
+    groups_by_class: dict[int, list[list[int]]] = {c: [] for c in range(16)}
+    for grp in hash_to_indices.values():
+        groups_by_class[int(y_full[grp[0]])].append(grp)
 
     for c in range(16):
-        c_idxs = np.where(y_full == c)[0]
-        rng.shuffle(c_idxs)
-        split_point = int(len(c_idxs) * train_ratio)
-        train_indices.extend(c_idxs[:split_point])
-        test_indices.extend(c_idxs[split_point:])
+        c_groups = groups_by_class[c]
+        perm = rng.permutation(len(c_groups))
+        split_point = int(len(c_groups) * train_ratio)
+        for gi in perm[:split_point]:
+            train_indices_list.extend(c_groups[gi])
+        for gi in perm[split_point:]:
+            test_indices_list.extend(c_groups[gi])
 
-    train_indices = np.array(train_indices)
-    test_indices = np.array(test_indices)
+    train_indices = np.array(train_indices_list, dtype=np.int64)
+    test_indices = np.array(test_indices_list, dtype=np.int64)
     rng.shuffle(train_indices)
     rng.shuffle(test_indices)
 
@@ -232,3 +260,69 @@ def prepare_benchmark_datasets(
     )
 
     return X_train, y_train, test_cohort
+
+
+def load_may2016_eval_cohort(
+    eval_sample_size: int | None = None,
+    seed: int = 42,
+    context_X: np.ndarray | None = None,
+    cohort_path=None,
+) -> BenchmarkCohort:
+    """Load the temporally held-out May 2016 evaluation cohort.
+
+    Verifies zero exact feature-row overlap against ``context_X`` when provided
+    so benchmarks cannot silently evaluate on rows contained in the context.
+    """
+    path = cohort_path or MAY2016_COHORT_PATH
+    if not path.exists():
+        raise FileNotFoundError(
+            f"May 2016 evaluation cohort not found at {path}. "
+            "Run scripts/prepare_may2016_data.py or pass --eval-source context_split."
+        )
+
+    data = np.load(path, allow_pickle=True)
+    X = data["X"].astype(np.float32)
+    y = data["y"].astype(np.int64)
+    held_products = [json.loads(h) for h in data["held_products"]]
+    actual_products = [json.loads(a) for a in data["actual_products"]]
+    is_cold = data["is_cold"].astype(bool)
+    feature_names = [str(n) for n in data["feature_names"].tolist()]
+
+    if eval_sample_size is not None and len(y) > eval_sample_size:
+        rng = np.random.default_rng(seed)
+        sub_idxs: list[int] = []
+        unique_classes = np.unique(y)
+        for c in unique_classes:
+            c_idxs = np.where(y == c)[0]
+            rng.shuffle(c_idxs)
+            quota = max(1, round(eval_sample_size * (len(c_idxs) / len(y))))
+            sub_idxs.extend(c_idxs[:quota].tolist())
+        sub_idxs = list(dict.fromkeys(sub_idxs))
+        if len(sub_idxs) < eval_sample_size:
+            selected_set = set(sub_idxs)
+            remaining = [i for i in range(len(y)) if i not in selected_set]
+            rng.shuffle(remaining)
+            sub_idxs.extend(remaining[: eval_sample_size - len(sub_idxs)])
+        sel = np.array(sub_idxs[:eval_sample_size], dtype=np.int64)
+        X = X[sel]
+        y = y[sel]
+        held_products = [held_products[i] for i in sel]
+        actual_products = [actual_products[i] for i in sel]
+        is_cold = is_cold[sel]
+
+    if context_X is not None:
+        overlap = compute_row_overlap_count(context_X, X)
+        if overlap > 0:
+            raise ValueError(
+                f"Detected {overlap} / {len(X)} exact feature-row overlaps between "
+                "context_X and the May 2016 evaluation cohort."
+            )
+
+    return BenchmarkCohort(
+        X=X,
+        y=y,
+        held_products=held_products,
+        actual_products=actual_products,
+        is_cold=is_cold,
+        feature_names=feature_names,
+    )

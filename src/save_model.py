@@ -41,7 +41,9 @@ def return_tensors():
     context = torch.load(CONTEXT_TENSOR_PATH, map_location=device)
     y_train = torch.load(Y_TENSOR_PATH, map_location=device)
 
-    context = context.to(device, dtype=dtype)
+    # Keep context in float32 entering encode_context so preprocessing stats are
+    # never additionally rounded before fp32 clipping/normalization.
+    context = context.to(device, dtype=torch.float32)
     y_train = y_train.to(device, dtype=torch.long)
 
     if context.ndim == 2:

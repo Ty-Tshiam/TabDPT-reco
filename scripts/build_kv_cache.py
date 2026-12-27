@@ -24,8 +24,6 @@ from src.config import CONTEXT_TENSOR_PATH, KV_CACHE, Y_TENSOR_PATH
 
 
 def precompute_kv_cache(device: str = "cuda" if torch.cuda.is_available() else "cpu"):
-    dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
-
     print(
         "================================================================================"
     )
@@ -39,7 +37,8 @@ def precompute_kv_cache(device: str = "cuda" if torch.cuda.is_available() else "
 
     model = load_tabdpt_model(device=device)
 
-    x_ctx = torch.load(CONTEXT_TENSOR_PATH, map_location=device).to(dtype=dtype)
+    # Keep context in float32 so encode_context computes preprocessing stats cleanly.
+    x_ctx = torch.load(CONTEXT_TENSOR_PATH, map_location=device).to(dtype=torch.float32)
     y_ctx = torch.load(Y_TENSOR_PATH, map_location=device).to(dtype=torch.long)
     if x_ctx.ndim == 2:
         x_ctx = x_ctx.unsqueeze(0)
