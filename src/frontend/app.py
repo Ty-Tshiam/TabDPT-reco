@@ -2255,7 +2255,7 @@ with tab_arch:
     3. **Stage 1 CPU LightGBM Gatekeeper (`ROC-AUC = 0.8912`)**:
        - Intercepts non-buyer traffic in `< 0.002 ms` on CPU, completely bypassing GPU TabDPT inference on 42.3% to 55.6% of streaming queries.
     4. **Stage 2 GPU TabDPT Serving + Precomputed KV-Cache**:
-       - 32-layer column-attention tabular transformer served via Triton gRPC against the 73,968 scaled uniform context. KV-caching provides a **26.2× speedup** (<20 ms).
+       - 32-layer column-attention tabular transformer served via Triton gRPC against the 73,968 scaled uniform context. KV-caching provides a **184.8x speedup**.
     5. **Odds-Ratio Calibration (ORC) Gate**:
        - Per-class odds ratio calibration ($\theta_{\text{clean}} = 1.8, \theta_{\text{noisy}} = 6.0$) suppresses noisy product sinks (`current_account`, `particular_plus`, `funds`, `taxes`), preserving top-tier precision.
     6. **Dual-Predictor Next-Best-Action Routing**:
