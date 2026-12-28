@@ -48,18 +48,19 @@ f690bad refactor: standardize the native feature width on 81
 - `tests/test_triton_grpc.py` passes against the live `src/triton_grpc_server.py` on `:8001` (top-1 `pensions`, p=0.1607).
 - **Note:** the artifacts are gitignored and exist only on the GPU box; that container has **no persistent volume**, so they are lost on recycle/destroy.
 
-### P0.2 Re-run the full benchmark and regenerate artifacts
-- **Why:** `data/benchmark_output/benchmark_results.json` has LightGBM `map7=0.7335`; the README says `0.6758`. Neither is verified, and CatBoost/RealMLP have no checked-in artifact.
-- **How:**
+### P0.2 Re-run the full benchmark and regenerate artifacts — **Done**
+- **Run (RTX 3090, `may2016`, `n = 2,000`, `0 / 2,000` overlap, `float32`-stats cache):**
   ```bash
-  python src/benchmark_model/run_benchmark.py --models lgbm catboost realmlp tabdpt tabdpt_vanilla --eval-samples 2000
+  python src/benchmark_model/run_benchmark.py --eval-source may2016 --eval-samples 2000 --models lgbm catboost realmlp tabdpt tabdpt_vanilla --no-mlflow
   ```
-- **Done when:** `benchmark_results.json` + `benchmark_readme.md` are regenerated, the LightGBM discrepancy is explained, and every README cell is artifact-backed.
+- **Artifacts regenerated:** `data/benchmark_output/benchmark_results.json` + `benchmark_readme.md` and `README.md` updated to match.
+- **Result:** TabDPT (KV-Cached) and TabDPT (Vanilla) match **identically** across every metric (`MAP@7 = 0.7653`, `Δ = 0.0000`, `Top-7 Hit Rate = 98.0%`, `145.1×` mean / `150.2×` p50 speedup). CatBoost leads overall `MAP@7` (`0.7961`).
 
-### P0.3 Re-run the cascade with the 81-feature gatekeeper
-- **Why:** the gatekeeper was retrained; stored cascade JSONs (`max_scaled_calibration_results.json`, etc.) are slightly stale.
-- **Measured drift:** old 80-feature vs new 81-feature gatekeeper: mean |Δp_buy| = 0.0137, Spearman 0.9974, bypass Δ < 0.5 pp, ~1.8% of decisions flip.
-- **Done when:** cascade JSONs regenerated and the README cascade table matches.
+### P0.3 Re-run the cascade with the 81-feature gatekeeper — **Done**
+- **Run (`scripts/calibrate_cascade_kv.py`, May 2016 `n = 5,000`, `lgbm_gatekeeper.pkl` ROC-AUC `0.8892`, `float32`-stats `context_kv_cache.pt`, P0.6 unheld ORC gate):**
+  - Cache (`gamma=0.20, theta_n=6.0, theta_c=1.8`): Hold `84.61%`, Sniper `54.77%`, Bypass `41.78%` sample / **`73.19%` reweighted**, Cond Alert `MAP@7 = 0.8155`.
+  - Live (`gamma=0.30, theta_n=6.0, theta_c=1.8`): Hold **`91.14%`**, Sniper `50.21%`, Bypass `55.68%` sample / **`87.07%` reweighted**, Cond Alert `MAP@7 = 0.8232`.
+- **Artifact:** `data/benchmark_output/kv_cache_cascade_calibration.json`. Existing thresholds (`gamma=0.20/0.30, theta=6.0/1.8`) hold up cleanly without retuning.
 
 ### P0.4 Silent cache: stop overclaiming (or build the reader)
 - **Problem:** nothing in production reads `recs:{customer_id}`; only `tests/test_stream_telemetry.py` does. Candidate A is telemetry-only, but the README says "stored for passive retrieval".
@@ -88,7 +89,7 @@ f690bad refactor: standardize the native feature width on 81
 - **Confirmed:** Pure `float32` (`EFFICIENT_ATTENTION`, `73,968` rows) matches to **`max|Δp| = 0.0001` in-context** and **`0.0000` held-out**. Tensor `scale` bug and SDPA backend mismatch are both **ruled out** (`tensor_vs_float_max_diff = 0.0` across all 4 CUDA backends).
 - **Shipped fix:** `float32` preprocessing/stats (`bf16` weights retained), Python `float` SDPA scale, `head` dtype match for `use_flash=False`, eager Triton serving (removed `torch.compile`, which flipped a borderline `M=1` argmax), and zero-overlap benchmark splits/guards.
 - **Measured post-fix (May 2016 hold-out, `n = 2,000`, 0 overlap):** Vanilla `MAP@7 = 0.7744` vs KV-Cached **`0.7747`** (`+0.0067` vs prior `bf16`-stats `0.7680`), `max|Δp| = 0.0281`, `p95|Δp| = 0.0070`, `argmax_agree = 99.55%`, `M=1` p50 `23.2 ms`, cache `4.85 GB`.
-- **Follow-up:** Rebuild `context_kv_cache.pt` / `model.pt` (`python src/save_model.py --force`), re-run `run_benchmark.py --eval-source may2016`, and re-calibrate `gamma`/`theta` thresholds.
+- **Follow-up:** **Done** on the new RTX 3090 (`model.pt` + `context_kv_cache.pt` rebuilt with `float32` stats, 5-model May 2016 benchmark shows `Δ = 0.0000` at `MAP@7 = 0.7653` and `145.1×` mean speedup, cascade calibration verified).
 
 ---
 

@@ -160,7 +160,26 @@ Verified directly through `model.encode_context`, `model.predict_with_cache`, an
 - Matches `pure_fp32_eff` on genuine held-out May 2016 (`0.7747` vs `0.7735`) at **18× lower latency** (`23.2 ms` vs `419.4 ms`) and **half the VRAM** (`4.85 GB` vs `9.70 GB`).
 - Beats the previous `bf16`-stats production cache by **`+0.0067` `MAP@7`** on held-out May 2016 (`0.7680 → 0.7747`) and tightens held-out `p95|Δp|` by **35%** (`0.0108 → 0.0070`).
 - **Residual limitation (honest caveat):** Under `bfloat16` weights, *exact verbatim duplicates* of context rows (`eps = 0`) still diverge vs `model(x_full)` due to cuBLAS `bfloat16` GEMM batch-shape non-invariance. If strict parity on exact in-context duplicates is ever required, switch to `pure_fp32` (`9.70 GB` KV cache, `419 ms` latency).
-- **Operational follow-up:** Rebuild `data/tensors/context_kv_cache.pt` and `model_repo/tabdpt/3/model.pt` via `python src/save_model.py --force` before re-running benchmarks or calibrating cascade thresholds (`gamma`/`theta`), because `float32` stats shift probabilities relative to the old `bf16` cache (e.g., May 2016 `ECE`: `0.0546 → 0.0745`).
+- **Operational follow-up:** **Completed on a fresh RTX 3090 (`torch 2.14.1+cu132`, CUDA `13.2`):** see the end-to-end validation section below.
+
+---
+
+## End-to-End Post-Fix Validation (New RTX 3090, Leak-Free May 2016)
+
+1. **Artifacts rebuilt (`python src/save_model.py --force`):** `data/tensors/context_kv_cache.pt` (`4.6G`, `stats_dtypes = ['torch.float32']`) and `model_repo/tabdpt/3/model.pt` (`121M`).
+2. **Full 5-model leak-free benchmark (`run_benchmark.py --eval-source may2016 --eval-samples 2000 --models lgbm catboost realmlp tabdpt tabdpt_vanilla --no-mlflow`):**
+   - Overlap check: **`0 / 2,000`** exact feature-row overlap with `context.pt`.
+   - **`TabDPT (KV-Cached)` vs `TabDPT (Vanilla Full-Forward)`:** **identical across every reported metric** (`MAP@7 = 0.7653`, `Δ = 0.0000`, `Top-7 Hit Rate = 98.0%`, `Warm/Cold MAP@7 = 0.7752 / 0.6441`, `Buyer Top-1 = 61.0%`, `Non-Buyer Hold = 71.2%`, `Overall Top-1 = 65.5%`, `ECE = 0.0552`, `MRR = 0.8087`) at **`145.1×` mean speedup** (`39.27 ms` vs `5,697.03 ms`) / **`150.2×` p50 speedup** (`37.93 ms` vs `5,698.07 ms`).
+   - **5-model context (`may2016`, `n = 2,000`):** CatBoost leads `MAP@7` (`0.7961`, `0.56 ms` p99); LightGBM is #2 (`0.7805`, lowest `ECE = 0.0407` and `PSI = 2.0054`); RealMLP is #3 (`0.7739`, lowest `Gini = 0.2528`); TabDPT leads `Top-7 Hit Rate` (`98.0%`), `Overall Top-1` (`65.5%`), `Non-Buyer Hold` (`71.2%`), and ties LightGBM on `Buyer Top-1` (`61.0%`) with zero training.
+   - Artifacts saved to `data/benchmark_output/benchmark_results.json` and `data/benchmark_output/benchmark_readme.md`.
+3. **Production cascade calibration (`scripts/calibrate_cascade_kv.py`, May 2016 `n = 5,000`, saved 81-feature `lgbm_gatekeeper.pkl` ROC-AUC `0.8892`, P0.6 unheld ORC gate):**
+   - `5,000` KV-cached queries completed in `3.24 s`.
+   - **Cache (`gamma=0.20, theta_n=6.0, theta_c=1.8`):** Hold `84.61%`, Buyer Top-1 `54.77%`, Overall Top-1 `67.84%`, GPU bypass `41.78%` sample / **`73.19%` reweighted**, Cond Alert `MAP@7 = 0.8155`, Uncond Cached `MAP@7 = 0.7698`.
+   - **Live (`gamma=0.30, theta_n=6.0, theta_c=1.8`):** Hold **`91.14%`**, Buyer Top-1 `50.21%`, Overall Top-1 `68.14%`, GPU bypass `55.68%` sample / **`87.07%` reweighted**, Cond Alert `MAP@7 = 0.8232`, Uncond Cached `MAP@7 = 0.7698`.
+   - Saved to `data/benchmark_output/kv_cache_cascade_calibration.json`.
+4. **Live Triton gRPC parity (`src/triton_grpc_server.py` eager vs in-process `predict_with_cache`):**
+   - `tests/test_triton_grpc.py` passed (`Top-1 = pensions`, `p = 0.1563`).
+   - Across 8 real May 2016 queries: **`max_dp = 0.00000000`**, **`mean_dp = 0.00000000`**, **`argmax_agree = 1.0000`**.
 
 ---
 

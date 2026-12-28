@@ -6,16 +6,16 @@ Empirical benchmark evaluating **TabDPT** (32-layer in-context tabular foundatio
 
 | Model | Overall MAP@7 | Top-7 Hit Rate | Buyer Top-1 Acc | Cold MAP@7 | Catalog Gini | PSI (Catalog Drift) | p99 Latency | Training Time |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **LightGBM** | 0.6677 | 95.9% | 50.4% | 0.8508 | 0.1668 | 0.1100 | 2.25 ms | 4.7s |
-| **CatBoost** | 0.6455 | 94.6% | 47.4% | 0.8317 | **0.1460** | 0.1869 | **0.48 ms** | 7.1s |
-| **RealMLP** | 0.6374 | 95.0% | 45.8% | 0.8410 | 0.1506 | **0.0985** | 5.69 ms | 17.2s |
-| **TabDPT (KV-Cached)** | **0.7120** | **97.8%** | **54.9%** | **0.8704** | 0.1717 | 0.1195 | 56.76 ms | **0.0s (Pre-trained)** |
+| **LightGBM** | 0.7805 | 97.5% | **61.0%** | 0.6543 | 0.2647 | **2.0054** | 1.06 ms | 5.6s |
+| **CatBoost** | **0.7961** | 97.6% | 59.4% | **0.6657** | 0.2906 | 2.4604 | **0.56 ms** | 7.5s |
+| **RealMLP** | 0.7739 | 97.2% | 60.3% | 0.6428 | **0.2528** | 2.4678 | 8.78 ms | 24.9s |
+| **TabDPT (KV-Cached)** | 0.7653 | **98.0%** | 61.0% | 0.6441 | 0.2619 | 2.1494 | 60.98 ms | **0.0s (Pre-trained)** |
 
 > **Key Takeaways** (computed from this run):
-> - **Top-7 Hit Rate**: **TabDPT (KV-Cached)** leads at **97.8%**, i.e. the purchased product appears in its Top-7 recommendations for that share of evaluated queries.
-> - **Catalog Diversity**: **CatBoost** has the lowest Gini (**0.1460**), indicating the most even spread of recommendations across the 15 target products.
-> - **Distribution Drift**: **RealMLP** has the lowest PSI vs. the training class distribution (**0.0985**).
-> - **Latency**: **CatBoost** has the lowest measured p99 (**0.48 ms**).
+> - **Top-7 Hit Rate**: **TabDPT (KV-Cached)** leads at **98.0%**, i.e. the purchased product appears in its Top-7 recommendations for that share of evaluated queries.
+> - **Catalog Diversity**: **RealMLP** has the lowest Gini (**0.2528**), indicating the most even spread of recommendations across the 15 target products.
+> - **Distribution Drift**: **LightGBM** has the lowest PSI vs. the training class distribution (**2.0054**).
+> - **Latency**: **CatBoost** has the lowest measured p99 (**0.56 ms**).
 
 ### ⚡ Serving Acceleration: Vanilla TabDPT vs. KV-Cached TabDPT
 
@@ -23,13 +23,13 @@ Comparison between unaccelerated full-sequence forward pass (Vanilla TabDPT) and
 
 | Metric / Attribute | Vanilla TabDPT (Full Forward Pass) | KV-Cached TabDPT | Speedup / Delta |
 |:---|:---:|:---:|:---:|
-| **Mean Latency** | 6754.46 ms | **36.56 ms** | **184.8× faster** |
-| **p50 Latency** | 6764.88 ms | **34.39 ms** | **196.7× faster** |
-| **p95 Latency** | 6771.85 ms | **48.52 ms** | **139.6× faster** |
-| **p99 Latency** | 6773.58 ms | **56.76 ms** | **119.3× faster** |
-| **Overall MAP@7** | 0.8138 | 0.7120 | **Δ 0.1018** |
-| **Top-7 Hit Rate** | 95.7% | 97.8% | **Δ 2.1%** |
-| **MAP@7 Agreement** | Baseline | $\Delta$ 0.1018 | Measured on this cohort; unit-level parity is covered by `tests/test_kv_cache.py` |
+| **Mean Latency** | 5697.03 ms | **39.27 ms** | **145.1× faster** |
+| **p50 Latency** | 5698.07 ms | **37.93 ms** | **150.2× faster** |
+| **p95 Latency** | 5728.78 ms | **48.66 ms** | **117.7× faster** |
+| **p99 Latency** | 5731.24 ms | **60.98 ms** | **94.0× faster** |
+| **Overall MAP@7** | 0.7653 | 0.7653 | **Δ 0.0000** |
+| **Top-7 Hit Rate** | 98.0% | 98.0% | **Δ 0.0%** |
+| **MAP@7 Agreement** | Baseline | $\Delta$ 0.0000 | Measured on this cohort; unit-level parity is covered by `tests/test_kv_cache.py` |
 
 
 <details>
@@ -42,32 +42,32 @@ Comparison between unaccelerated full-sequence forward pass (Vanilla TabDPT) and
 
 | Model | Warm MAP@7 | Cold MAP@7 | Overall MAP@7 | Warm MAP@4 | Cold MAP@4 | Overall MAP@4 | NDCG@4 | NDCG@5 | NDCG@7 | MRR |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **LightGBM** | 0.6562 | 0.8508 | 0.6677 | 0.6343 | 0.8408 | 0.6465 | 0.6947 | 0.7141 | 0.7389 | 0.6677 |
-| **CatBoost** | 0.6338 | 0.8317 | 0.6455 | 0.6111 | 0.8258 | 0.6238 | 0.6738 | 0.6940 | 0.7190 | 0.6455 |
-| **RealMLP** | 0.6245 | 0.8410 | 0.6374 | 0.6002 | 0.8348 | 0.6141 | 0.6653 | 0.6859 | 0.7137 | 0.6374 |
-| **TabDPT (KV-Cached)** | 0.7021 | 0.8704 | 0.7120 | 0.6836 | 0.8671 | 0.6945 | 0.7413 | 0.7590 | 0.7774 | 0.7120 |
-| **TabDPT (Vanilla Full-Forward)** | 0.8105 | 0.8662 | 0.8138 | 0.8008 | 0.8626 | 0.8044 | 0.8292 | 0.8370 | 0.8490 | 0.8138 |
+| **LightGBM** | 0.7908 | 0.6543 | 0.7805 | 0.7797 | 0.6386 | 0.7691 | 0.8148 | 0.8236 | 0.8336 | 0.8083 |
+| **CatBoost** | 0.8067 | 0.6657 | 0.7961 | 0.7931 | 0.6423 | 0.7817 | 0.8202 | 0.8307 | 0.8433 | 0.8112 |
+| **RealMLP** | 0.7846 | 0.6428 | 0.7739 | 0.7697 | 0.6234 | 0.7586 | 0.8015 | 0.8164 | 0.8265 | 0.7952 |
+| **TabDPT (KV-Cached)** | 0.7752 | 0.6441 | 0.7653 | 0.7530 | 0.6288 | 0.7436 | 0.7908 | 0.8031 | 0.8254 | 0.8087 |
+| **TabDPT (Vanilla Full-Forward)** | 0.7752 | 0.6441 | 0.7653 | 0.7530 | 0.6288 | 0.7436 | 0.7908 | 0.8031 | 0.8254 | 0.8087 |
 
 
 #### 2. Coverage, Calibration & Distribution Dynamics
 
 | Model | Recall@3 | Hit Rate@3 | Recall@7 | Hit Rate@7 | Catalog Gini | JS Distance | ECE (Calib) | Active Alerts % | Silent Alerts % |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **LightGBM** | 0.7707 | 77.1% | 0.9589 | 95.9% | 0.1668 | 0.1397 | 0.0301 | 93.0% | 7.0% |
-| **CatBoost** | 0.7509 | 75.1% | 0.9461 | 94.6% | 0.1460 | 0.1818 | 0.0780 | 91.5% | 8.5% |
-| **RealMLP** | 0.7472 | 74.7% | 0.9499 | 95.0% | 0.1506 | 0.1322 | 0.0134 | 92.5% | 7.5% |
-| **TabDPT (KV-Cached)** | 0.8219 | 82.2% | 0.9781 | 97.8% | 0.1717 | 0.1454 | 0.0661 | 92.3% | 7.7% |
-| **TabDPT (Vanilla Full-Forward)** | 0.8693 | 86.9% | 0.9573 | 95.7% | 0.1765 | 0.1043 | 0.1481 | 92.9% | 7.1% |
+| **LightGBM** | 0.8598 | 90.4% | 0.9596 | 97.5% | 0.2647 | 0.5117 | 0.0407 | 63.6% | 36.4% |
+| **CatBoost** | 0.8694 | 90.3% | 0.9642 | 97.6% | 0.2906 | 0.5405 | 0.1148 | 63.6% | 36.4% |
+| **RealMLP** | 0.8344 | 87.3% | 0.9585 | 97.2% | 0.2528 | 0.5432 | 0.0570 | 63.5% | 36.5% |
+| **TabDPT (KV-Cached)** | 0.8176 | 89.2% | 0.9588 | 98.0% | 0.2619 | 0.5260 | 0.0552 | 63.3% | 36.7% |
+| **TabDPT (Vanilla Full-Forward)** | 0.8176 | 89.2% | 0.9588 | 98.0% | 0.2619 | 0.5260 | 0.0552 | 63.3% | 36.7% |
 
 
 #### 3. Full Accuracy & Latency Profile
 
 | Model | Active Buyers Top-1 | Non-Buyers (Hold) Acc | Overall Top-1 Acc | Mean Latency | Latency p50 | Latency p95 | Latency p99 |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **LightGBM** | 50.4% | 64.8% | 51.2% | 1.07 ms | 0.97 ms | 1.20 ms | **2.25 ms** |
-| **CatBoost** | 47.4% | 71.2% | 48.9% | 0.35 ms | 0.35 ms | 0.39 ms | **0.48 ms** |
-| **RealMLP** | 45.8% | 67.2% | 47.1% | 1.47 ms | 1.29 ms | 1.39 ms | **5.69 ms** |
-| **TabDPT (KV-Cached)** | 54.9% | 70.4% | 55.9% | 36.56 ms | 34.39 ms | 48.52 ms | **56.76 ms** |
-| **TabDPT (Vanilla Full-Forward)** | 72.5% | 91.2% | 73.7% | 6754.46 ms | 6764.88 ms | 6771.85 ms | **6773.58 ms** |
+| **LightGBM** | 61.0% | 71.0% | 65.4% | 0.90 ms | 0.89 ms | 1.03 ms | **1.06 ms** |
+| **CatBoost** | 59.4% | 69.2% | 63.7% | 0.38 ms | 0.38 ms | 0.41 ms | **0.56 ms** |
+| **RealMLP** | 60.3% | 70.7% | 64.8% | 1.57 ms | 1.26 ms | 1.44 ms | **8.78 ms** |
+| **TabDPT (KV-Cached)** | 61.0% | 71.2% | 65.5% | 39.27 ms | 37.93 ms | 48.66 ms | **60.98 ms** |
+| **TabDPT (Vanilla Full-Forward)** | 61.0% | 71.2% | 65.5% | 5697.03 ms | 5698.07 ms | 5728.78 ms | **5731.24 ms** |
 
 </details>
