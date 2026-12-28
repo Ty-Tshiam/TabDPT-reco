@@ -97,49 +97,57 @@ loader reads it rather than guessing.
   every tensor is hashed in `MANIFEST.json`.
 - **Ops** — MLflow experiment tracking and model registry, Docker Compose for the
   five-service stack, and a one-command Vast.ai deployment script.
-- **Tests** — 88 passed on this machine, covering the offline stages, feature
-  store, portfolio masking, ORC gate alignment, chart rows, and feature-name
-  resolution.
+- **Tests** — 91 passed / 1 skipped locally, covering the offline stages, feature
+  store, portfolio masking, ORC gate alignment, chart rows, KV-cache parity
+  (including `float32` stats and Python `float` SDPA scale), leak-free splits,
+  and feature-name resolution.
 
 ---
 
 ## Measured results
 
-**Hardware:** NVIDIA RTX 3090 (24 GB), driver 580.159.03, CUDA 13.0,
-PyTorch 2.14.1+cu130.
-**Cohort:** 2,000 evaluation samples drawn from the 73,968-row context.
+**Hardware:** NVIDIA RTX 3090 (24 GB), CUDA 13.2, PyTorch 2.14.1+cu132.
+**Cohort:** 2,000 queries from the temporally held-out May 2016 cohort
+(`may2016_eval_cohort.npz`, buyer-enriched at 56.2% buyers / 43.8% non-buyers;
+**0 / 2,000** exact feature-row overlap with the 73,968-row `context.pt`).
 **Latency:** single-query, `batch = 1`, 50 samples after warmup.
 
 ### Executive model benchmark
 
 | Model | MAP@7 | Top-7 Hit Rate | Buyer Top-1 | Cold MAP@7 | Catalog Gini | PSI | p99 latency | Training |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| LightGBM | 0.6677 | 95.9% | 50.4% | 0.8508 | 0.1668 | 0.1100 | 2.25 ms | 4.7 s |
-| CatBoost | 0.6455 | 94.6% | 47.4% | 0.8317 | **0.1460** | 0.1869 | **0.48 ms** | 7.1 s |
-| RealMLP | 0.6374 | 95.0% | 45.8% | 0.8410 | 0.1506 | **0.0985** | 5.69 ms | 17.2 s |
-| **TabDPT (KV-cached)** | **0.7120** | **97.8%** | **54.9%** | **0.8704** | 0.1717 | 0.1195 | 56.76 ms | **0.0 s (pre-trained)** |
+| LightGBM | 0.7805 | 97.5% | **61.0%** | 0.6543 | 0.2647 | **2.0054** | 1.06 ms | 5.6 s |
+| **CatBoost** | **0.7961** | 97.6% | 59.4% | **0.6657** | 0.2906 | 2.4604 | **0.56 ms** | 7.5 s |
+| RealMLP | 0.7739 | 97.2% | 60.3% | 0.6428 | **0.2528** | 2.4678 | 8.78 ms | 24.9 s |
+| TabDPT (KV-cached) | 0.7653 | **98.0%** | **61.0%** | 0.6441 | 0.2619 | 2.1494 | 60.98 ms | **0.0 s (pre-trained)** |
 
-- TabDPT leads on MAP@7 (0.7120) and Top-7 hit rate (97.8%).
-- CatBoost has the most even catalog spread (Gini 0.1460); RealMLP has the lowest
-  PSI (0.0985) against the training class distribution.
+- CatBoost leads on overall MAP@7 (0.7961), Cold MAP@7 (0.6657), and p99 latency (0.56 ms).
+- TabDPT (zero training) leads on Top-7 hit rate (98.0%), overall Top-1 accuracy (65.5%), non-buyer hold accuracy (71.2%), MRR (0.8087), and ties LightGBM on Buyer Top-1 (61.0%).
+- RealMLP has the most even catalog spread (Gini 0.2528); LightGBM has the lowest PSI (2.0054) and ECE (0.0407).
 
 ### Serving acceleration
 
-Same 73,968-row context, same cohort.
+Same 73,968-row context, same leak-free May 2016 cohort (`n = 2,000`, `0` overlap), rebuilt with `float32` preprocessing stats.
 
-| Metric | Vanilla full forward | KV-cached | Ratio |
+| Metric | Vanilla full forward | KV-cached | Ratio / Delta |
 |---|---:|---:|---:|
-| Mean latency | 6,754.46 ms | **36.56 ms** | **184.8x** |
-| p50 latency | 6,764.88 ms | **34.39 ms** | 196.7x |
-| p95 latency | 6,771.85 ms | **48.52 ms** | 139.6x |
-| p99 latency | 6,773.58 ms | **56.76 ms** | 119.3x |
+| Mean latency | 5,697.03 ms | **39.27 ms** | **145.1x faster** |
+| p50 latency | 5,698.07 ms | **37.93 ms** | **150.2x faster** |
+| p95 latency | 5,728.78 ms | **48.66 ms** | **117.7x faster** |
+| p99 latency | 5,731.24 ms | **60.98 ms** | **94.0x faster** |
+| Overall MAP@7 | 0.7653 | 0.7653 | **Δ 0.0000** |
+| Top-7 Hit Rate | 98.0% | 98.0% | **Δ 0.0%** |
 
-The cached path measured 22.94 ms mean / 28.26 ms p99 on an earlier identical run,
-so treat single-query latency as roughly **23-37 ms** depending on GPU clocks.
+All reported benchmark metrics match identically between Vanilla full forward and KV-cached TabDPT on this held-out cohort (`Δ = 0.0000`). The earlier `0.8138` vs `0.7120` gap was caused by `data_loader.py` leaking verbatim context rows into the evaluation split combined with `bfloat16` GEMM batch-shape non-invariance on exact copies; see [`docs/KV_CACHE_INVESTIGATION.md`](docs/KV_CACHE_INVESTIGATION.md).
 
-> The vanilla and KV-cached paths are **not numerically identical** at this
-> context size (MAP@7 0.8138 vs 0.7120). Compare latency here, not accuracy; see
-> `docs/OUTSTANDING.md` P0.7.
+### Cascade calibration (KV-cached, May 2016, `n = 5,000`)
+
+Measured with the saved 81-feature LightGBM gatekeeper (`ROC-AUC = 0.8892`), the `float32`-stats `context_kv_cache.pt`, and the production P0.6 unheld ORC gate (`data/benchmark_output/kv_cache_cascade_calibration.json`). True-prevalence bypass is reweighted to the full May 2016 cohort (96.82% non-buyers / 3.18% buyers).
+
+| Operating point | Hold acc | Buyer Top-1 | Overall Top-1 | GPU bypass (sample / reweighted) | Cond. Alert MAP@7 | Uncond. Cached MAP@7 |
+|---|---:|---:|---:|---:|---:|---:|
+| Cache (`gamma=0.20, theta_n=6.0, theta_c=1.8`) | 84.61% | **54.77%** | 67.84% | 41.78% / 73.19% | 0.8155 | 0.7698 |
+| Live (`gamma=0.30, theta_n=6.0, theta_c=1.8`) | **91.14%** | 50.21% | **68.14%** | 55.68% / 87.07% | **0.8232** | 0.7698 |
 
 ### Ranking performance and cold start
 
@@ -147,28 +155,31 @@ Cold = `< 90 days` of history; warm = `>= 90 days`.
 
 | Model | Warm MAP@7 | Cold MAP@7 | Overall MAP@7 | Warm MAP@4 | Cold MAP@4 | Overall MAP@4 | NDCG@4 | NDCG@5 | NDCG@7 | MRR |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| LightGBM | 0.6562 | 0.8508 | 0.6677 | 0.6343 | 0.8408 | 0.6465 | 0.6947 | 0.7141 | 0.7389 | 0.6677 |
-| CatBoost | 0.6338 | 0.8317 | 0.6455 | 0.6111 | 0.8258 | 0.6238 | 0.6738 | 0.6940 | 0.7190 | 0.6455 |
-| RealMLP | 0.6245 | 0.8410 | 0.6374 | 0.6002 | 0.8348 | 0.6141 | 0.6653 | 0.6859 | 0.7137 | 0.6374 |
-| **TabDPT (KV-cached)** | 0.7021 | 0.8704 | **0.7120** | 0.6836 | 0.8671 | 0.6945 | 0.7413 | 0.7590 | 0.7774 | **0.7120** |
+| LightGBM | 0.7908 | 0.6543 | 0.7805 | 0.7797 | 0.6386 | 0.7691 | 0.8148 | 0.8236 | 0.8336 | 0.8083 |
+| CatBoost | **0.8067** | **0.6657** | **0.7961** | **0.7931** | **0.6423** | **0.7817** | **0.8202** | **0.8307** | **0.8433** | **0.8112** |
+| RealMLP | 0.7846 | 0.6428 | 0.7739 | 0.7697 | 0.6234 | 0.7586 | 0.8015 | 0.8164 | 0.8265 | 0.7952 |
+| TabDPT (KV-cached) | 0.7752 | 0.6441 | 0.7653 | 0.7530 | 0.6288 | 0.7436 | 0.7908 | 0.8031 | 0.8254 | 0.8087 |
+| TabDPT (Vanilla) | 0.7752 | 0.6441 | 0.7653 | 0.7530 | 0.6288 | 0.7436 | 0.7908 | 0.8031 | 0.8254 | 0.8087 |
 
 ### Coverage, calibration and distribution
 
 | Model | Recall@3 | Hit Rate@3 | Recall@7 | Hit Rate@7 | Catalog Gini | JS Distance | ECE | Active alerts | Silent alerts |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| LightGBM | 0.7707 | 77.1% | 0.9589 | 95.9% | 0.1668 | 0.1397 | 0.0301 | 93.0% | 7.0% |
-| CatBoost | 0.7509 | 75.1% | 0.9461 | 94.6% | 0.1460 | 0.1818 | 0.0780 | 91.5% | 8.5% |
-| RealMLP | 0.7472 | 74.7% | 0.9499 | 95.0% | 0.1506 | 0.1322 | **0.0134** | 92.5% | 7.5% |
-| **TabDPT (KV-cached)** | **0.8219** | **82.2%** | **0.9781** | **97.8%** | 0.1717 | 0.1454 | 0.0661 | 92.3% | 7.7% |
+| LightGBM | 0.8598 | **90.4%** | 0.9596 | 97.5% | 0.2647 | **0.5117** | **0.0407** | 63.6% | 36.4% |
+| CatBoost | **0.8694** | 90.3% | **0.9642** | 97.6% | 0.2906 | 0.5405 | 0.1148 | 63.6% | 36.4% |
+| RealMLP | 0.8344 | 87.3% | 0.9585 | 97.2% | **0.2528** | 0.5432 | 0.0570 | 63.5% | 36.5% |
+| TabDPT (KV-cached) | 0.8176 | 89.2% | 0.9588 | **98.0%** | 0.2619 | 0.5260 | 0.0552 | 63.3% | 36.7% |
+| TabDPT (Vanilla) | 0.8176 | 89.2% | 0.9588 | **98.0%** | 0.2619 | 0.5260 | 0.0552 | 63.3% | 36.7% |
 
 ### Accuracy and latency profile
 
 | Model | Active buyer Top-1 | Non-buyer hold acc | Overall Top-1 | Mean | p50 | p95 | p99 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| LightGBM | 50.4% | 64.8% | 51.2% | 1.07 ms | 0.97 ms | 1.20 ms | 2.25 ms |
-| CatBoost | 47.4% | 71.2% | 48.9% | 0.35 ms | 0.35 ms | 0.39 ms | **0.48 ms** |
-| RealMLP | 45.8% | 67.2% | 47.1% | 1.47 ms | 1.29 ms | 1.39 ms | 5.69 ms |
-| **TabDPT (KV-cached)** | **54.9%** | 70.4% | **55.9%** | 36.56 ms | 34.39 ms | 48.52 ms | 56.76 ms |
+| LightGBM | **61.0%** | 71.0% | 65.4% | 0.90 ms | 0.89 ms | 1.03 ms | 1.06 ms |
+| CatBoost | 59.4% | 69.2% | 63.7% | 0.38 ms | 0.38 ms | 0.41 ms | **0.56 ms** |
+| RealMLP | 60.3% | 70.7% | 64.8% | 1.57 ms | 1.26 ms | 1.44 ms | 8.78 ms |
+| TabDPT (KV-cached) | **61.0%** | **71.2%** | **65.5%** | 39.27 ms | 37.93 ms | 48.66 ms | 60.98 ms |
+| TabDPT (Vanilla) | **61.0%** | **71.2%** | **65.5%** | 5,697.03 ms | 5,698.07 ms | 5,728.78 ms | 5,731.24 ms |
 
 ### Feature store
 
@@ -178,7 +189,7 @@ Point lookups (local `fakeredis`, `tests/test_feature_store_latency.py`):
 Reproduce the model benchmark:
 
 ```bash
-python src/benchmark_model/run_benchmark.py --models all --eval-samples 2000
+python src/benchmark_model/run_benchmark.py --eval-source may2016 --models all --eval-samples 2000 --no-mlflow
 ```
 
 Artifacts are written to `data/benchmark_output/` (`benchmark_results.json`,
@@ -295,7 +306,7 @@ tests/
 ## Status
 
 Known gaps and open work are tracked in [`docs/OUTSTANDING.md`](docs/OUTSTANDING.md).
-Notably: KV-cache parity with the reference full forward is under investigation at
-production context size (P0.7), and cascade hold/alert metrics have not been
-re-measured against the current artifacts, so they are intentionally not quoted
-here.
+P0.7 (KV-cache parity and benchmark leakage) is resolved and documented in
+[`docs/KV_CACHE_INVESTIGATION.md`](docs/KV_CACHE_INVESTIGATION.md); the
+benchmark and cascade tables above are regenerated from the leak-free May 2016
+holdout cohort with `float32` preprocessing stats.
