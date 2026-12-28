@@ -1,0 +1,43 @@
+propensity threshold
+
+That makes complete sense, and it pinpoints the exact architectural bug in the pipeline.
+ ┃
+ ┃   ### Why This Happens
+ ┃
+ ┃   1. Raw Model Output: The model evaluates the customer's feature snapshot where Credit Card dominates at 90% and
+ ┃   the next product (Payroll) is at 0.93%.
+ ┃   2. Filtering vs. Argmax Disconnect:
+ ┃       • When the customer claims Credit Card, top_7_products correctly filters it out because it is now in
+ ┃       held_set. The top displayed recommendation becomes Payroll (0.93%).
+ ┃       • However, in event_processor.py, cand_prod = np.argmax(prod_probs) + 1 is still computed over all products.
+ ┃       It selects the 90% Credit Card regardless of whether it is held.
+ ┃       • The odds ratio is calculated as P(Credit Card) / P(Class 0) = 0.90 / 0.009 ≈ 100x.
+ ┃       • The pipeline then assigns this 100x odds ratio to Payroll, mistakenly clearing the ORC Gate (θ = 1.8) and
+ ┃       pitching a 0.93% product as a high-confidence alert.
+
+
+
+ ──────
+ ┃   ### How to Handle It in the Implementation Plan
+ ┃
+ ┃   1. Candidate-Aligned Odds Ratio & ORC Evaluation:
+ ┃       • Compute cand_prod, odds_ratio, and the threshold θ_{gate} on the top unheld product (top_7_products[0])
+ ┃       rather than the global argmax.
+ ┃       • For Payroll (0.93%), its true odds ratio against Class 0 (e.g. 1.0%) is ≈ 0.93x ≤ 1.8. The ORC Gate will
+ ┃       correctly suppress it to Hold (do_nothing), preventing customer fatigue on weak recommendations.
+ ┃   2. Conditional Re-normalization Over Unheld Products:
+ ┃       • Re-scale probabilities across {Class 0 (Hold)} ∪ {unheld products} so the relative distribution reflects
+ ┃       the customer's current viable options.
+ ┃   3. Feature Vector Lag-1 Mutation:
+ ┃       • When Credit Card is claimed, update the customer's has_credit_card_lag1 feature flag in Redis so
+ ┃       subsequent TabDPT passes naturally redistribute attention away from the already-owned product.
+ ┃
+ ┃
+ ┃   I will incorporate this solution into the formal implementation plan artifact for your review.
+
+serving time for the triton is wrong
+test concurency and requests per second and scale
+explainer
+double check readme
+more gpu traffic is passed (73-87%)
+what happens when gamma is in between 20-30%
