@@ -1874,19 +1874,22 @@ with tab_ai:
         with col_left:
             st.subheader("📋 Top Recommendations")
             st.caption(
-                "Ranked by model propensity against 73,968 in-context rows. Held products are strictly filtered."
+                "Ranked by model propensity against 73,968 in-context rows. "
+                "Held products are strictly filtered; Do Nothing appears at its natural rank."
             )
 
             reco_rows = []
-            table_recos = list(recos_list[:7])
-            if top_prod == "do_nothing" and "do_nothing" not in table_recos:
-                table_recos = ["do_nothing", *table_recos][:7]
+            # Rank over the same regraded distribution as the chart so Do Nothing
+            # appears at its natural rank whenever it lands in the top 7.
+            table_recos = [key for key, _pct in chart_share_rows(probs_data, top_n=7)]
             for rank, prod_key in enumerate(table_recos, 1):
                 p_meta = PRODUCT_METADATA.get(
                     prod_key, {"name": prod_key, "icon": "📦", "category": "General"}
                 )
                 is_top = rank == 1
-                if regime == "candidate_c_live_push" and is_top:
+                if prod_key == "do_nothing":
+                    status_col = "⏸️ Hold / No Action"
+                elif regime == "candidate_c_live_push" and is_top:
                     status_col = "🔥 Live Alert Pushed"
                 elif regime == "candidate_a_silent_cache" and is_top:
                     status_col = "💾 Cached Top-1"

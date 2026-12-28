@@ -28,7 +28,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.benchmark_model.data_loader import prepare_benchmark_datasets
+from src.benchmark_model.data_loader import (
+    MAY2016_COHORT_PATH,
+    compute_row_overlap_count,
+    load_context_data,
+    load_may2016_eval_cohort,
+    prepare_benchmark_datasets,
+)
 from src.benchmark_model.evaluator import BenchmarkEvaluator
 from src.benchmark_model.mlflow_logger import (
     log_model_run_to_mlflow,
@@ -310,6 +316,17 @@ def main():
         help="Directory to save benchmark reports and JSON",
     )
     parser.add_argument(
+        "--eval-source",
+        choices=["auto", "may2016", "context_split"],
+        default="auto",
+        help=(
+            "Evaluation cohort source: 'may2016' uses the temporally held-out "
+            "May 2016 cohort with full context.pt as train/context; "
+            "'context_split' uses a duplicate-grouped split of context.pt; "
+            "'auto' picks may2016 when present."
+        ),
+    )
+    parser.add_argument(
         "--no-mlflow",
         action="store_true",
         help="Disable logging runs to MLflow (enabled by default)",
@@ -323,14 +340,35 @@ def main():
     print(" TabDPT vs. RealMLP, LightGBM, and CatBoost Recommendation Benchmark")
     print("=" * 80)
 
-    # 1. Load Data
+    # 1. Load Data (zero-overlap hold-out by default)
+    eval_source = args.eval_source
+    if eval_source == "auto":
+        eval_source = "may2016" if MAY2016_COHORT_PATH.exists() else "context_split"
+
     print(
-        f"\n[1/4] Loading dataset and partitioning test cohort (eval samples: {args.eval_samples})..."
+        f"\n[1/4] Loading dataset (source={eval_source}, eval samples={args.eval_samples})..."
     )
-    X_train, y_train, test_cohort = prepare_benchmark_datasets(
-        train_ratio=args.train_ratio,
-        eval_sample_size=args.eval_samples,
+    if eval_source == "may2016":
+        X_train, y_train = load_context_data()
+        test_cohort = load_may2016_eval_cohort(
+            eval_sample_size=args.eval_samples,
+            context_X=X_train,
+        )
+    else:
+        X_train, y_train, test_cohort = prepare_benchmark_datasets(
+            train_ratio=args.train_ratio,
+            eval_sample_size=args.eval_samples,
+        )
+
+    overlap = compute_row_overlap_count(X_train, test_cohort.X)
+    print(
+        f"[Leakage Check] Exact feature-row overlap between train/context and eval: "
+        f"{overlap} / {len(test_cohort.X)}"
     )
+    if overlap > 0:
+        raise RuntimeError(
+            f"Leakage check failed: {overlap} eval rows appear verbatim in train/context."
+        )
     print(
         f"[1/4] Train set: {X_train.shape[0]} rows x {X_train.shape[1]} features | "
         f"Test cohort: {test_cohort.X.shape[0]} rows (Cold: {np.sum(test_cohort.is_cold)}, Warm: {np.sum(~test_cohort.is_cold)})"

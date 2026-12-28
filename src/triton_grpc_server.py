@@ -51,11 +51,9 @@ class TritonTabDPTService(pb2_grpc.GRPCInferenceServiceServicer):
             str(KV_CACHE), map_location=self.device
         )
 
-        if torch.cuda.is_available() and hasattr(torch, "compile"):
-            print("[TritonService] Compiling predict_with_cache with torch.compile...")
-            self.predict_fn = torch.compile(self.model.predict_with_cache)
-        else:
-            self.predict_fn = self.model.predict_with_cache
+        # Run eagerly: torch.compile(predict_with_cache) drifted up to |dp|=0.014
+        # (and flipped a borderline M=1 argmax) vs eager on RTX 3090.
+        self.predict_fn = self.model.predict_with_cache
 
         print(
             "[TritonService] Model successfully initialized and ready for gRPC inference!"
@@ -114,8 +112,9 @@ class TritonTabDPTService(pb2_grpc.GRPCInferenceServiceServicer):
         raw_bytes = request.raw_input_contents[input_idx]
         x_np = np.frombuffer(raw_bytes, dtype=np.float32).copy().reshape(shape)
 
-        # 3. Convert to GPU tensor
-        x_gpu = torch.as_tensor(x_np, device=self.device, dtype=self.dtype)
+        # Keep incoming query in float32 so predict_with_cache applies fp32
+        # preprocessing stats before casting to model dtype.
+        x_gpu = torch.as_tensor(x_np, device=self.device, dtype=torch.float32)
 
         # 4. Predict using KV-cache
         with torch.no_grad():

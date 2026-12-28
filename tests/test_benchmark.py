@@ -7,9 +7,12 @@ import pytest
 
 from src.benchmark_model.base import BaseRecommender
 from src.benchmark_model.data_loader import (
+    MAY2016_COHORT_PATH,
     BenchmarkCohort,
+    compute_row_overlap_count,
     get_feature_column_names,
     load_context_data,
+    load_may2016_eval_cohort,
     prepare_benchmark_datasets,
 )
 from src.benchmark_model.metrics import (
@@ -332,6 +335,43 @@ class TestDataLoader:
         assert len(cohort.actual_products) == 100
         assert len(cohort.is_cold) == 100
         assert cohort.is_cold.dtype == bool
+        # Duplicate feature rows must never span train and test splits.
+        assert compute_row_overlap_count(X_tr, cohort.X) == 0
+
+    def test_load_may2016_eval_cohort_zero_overlap(self):
+        if not MAY2016_COHORT_PATH.exists():
+            pytest.skip("may2016_eval_cohort.npz not present locally")
+        X_ctx, _ = load_context_data()
+        cohort = load_may2016_eval_cohort(eval_sample_size=200, context_X=X_ctx)
+        assert len(cohort.X) == 200
+        assert len(cohort.y) == 200
+        assert compute_row_overlap_count(X_ctx, cohort.X) == 0
+
+    def test_tabdpt_wrapper_blocks_kv_cache_subset_leakage(self):
+        import torch
+
+        from src.benchmark_model.models.tabdpt_wrapper import (
+            TabDPTKVCacheRecommender,
+            TabDPTVanillaRecommender,
+        )
+
+        kv_model = TabDPTKVCacheRecommender(predictor=lambda x: np.ones((len(x), 16)))
+        kv_model.backend = "local"
+        kv_model._n_ctx = 100
+        X = np.zeros((80, 128), dtype=np.float32)
+        y = np.zeros(80, dtype=np.int64)
+        with pytest.raises(ValueError, match="Context leakage blocked"):
+            kv_model.fit(X, y)
+
+        van_model = TabDPTVanillaRecommender(predictor=lambda x: np.ones((len(x), 16)))
+        van_model.backend = "local"
+        van_model._x_ctx = torch.zeros((1, 100, 128), dtype=torch.float32)
+        van_model._y_ctx = torch.zeros((1, 100), dtype=torch.long)
+        van_model._n_ctx = 100
+        van_model.fit(X, y)
+        assert van_model._x_ctx.shape == (1, 80, 128)
+        assert van_model._y_ctx.shape == (1, 80)
+        assert van_model._n_ctx == 80
 
 
 class TestMLflowLogger:

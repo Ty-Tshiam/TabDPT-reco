@@ -70,6 +70,7 @@ class TabDPTRecommender(BaseRecommender):
         device: str | None = None,
         use_gpu_profile: bool = True,
         predictor: Callable[[np.ndarray], np.ndarray] | None = None,
+        allow_context_leakage: bool = False,
     ):
         name = "TabDPT (KV-Cached)" if use_kv_cache else "TabDPT (Vanilla Full-Forward)"
         family = (
@@ -82,6 +83,7 @@ class TabDPTRecommender(BaseRecommender):
         self.triton_url = triton_url
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.use_gpu_profile = use_gpu_profile
+        self.allow_context_leakage = allow_context_leakage
 
         self.client = None
         self.is_triton_live = False
@@ -182,8 +184,11 @@ class TabDPTRecommender(BaseRecommender):
             else:
                 x_ctx = torch.load(CONTEXT_TENSOR_PATH, map_location=self.device)
                 y_ctx = torch.load(Y_TENSOR_PATH, map_location=self.device)
-                self._x_ctx = x_ctx.to(dtype=dtype).unsqueeze(0)
+                # Keep context in float32 so TabDPTModel.forward computes fp32
+                # preprocessing stats without extra bf16 rounding.
+                self._x_ctx = x_ctx.to(dtype=torch.float32).unsqueeze(0)
                 self._y_ctx = y_ctx.to(dtype=torch.long).unsqueeze(0)
+                self._n_ctx = int(self._y_ctx.shape[1])
 
             self.backend = "local"
             return True
@@ -199,14 +204,43 @@ class TabDPTRecommender(BaseRecommender):
 
     # --------------------------------------------------------------- interface
     def fit(self, X: np.ndarray, y: np.ndarray) -> TabDPTRecommender:
-        """TabDPT is pre-trained; ``fit`` only validates the backend and context.
+        """TabDPT is pre-trained; ``fit`` validates backend & prevents leakage.
 
-        Both variants use the same production context: the KV-cached variant
-        reuses the precomputed cache, and the vanilla variant keeps the
-        ``context.pt`` / ``y.pt`` rows loaded by ``_try_local`` so the two
-        latencies are measured against an identical context size.
+        When evaluating on a subset split of ``context.pt`` (rather than a
+        disjoint hold-out cohort like May 2016):
+        - Vanilla TabDPT replaces its in-memory context strictly with ``(X, y)``
+          so held-out test rows are never in the context.
+        - KV-Cached TabDPT refuses to evaluate a precomputed full-context cache
+          against a subset split unless ``allow_context_leakage=True``.
         """
         self._ensure_backend()
+        n_train = len(X)
+        if self.backend == "local":
+            if self.use_kv_cache:
+                if (
+                    not self.allow_context_leakage
+                    and self._n_ctx is not None
+                    and n_train != self._n_ctx
+                ):
+                    raise ValueError(
+                        f"Context leakage blocked: precomputed KV cache encodes "
+                        f"{self._n_ctx} rows, but fit() received {n_train} rows "
+                        "(e.g. a split of context.pt). Use --eval-source may2016 "
+                        "so X_train is the full disjoint context, or rebuild the "
+                        "cache strictly on X_train."
+                    )
+            else:
+                if self._x_ctx is None or n_train != self._x_ctx.shape[1]:
+                    X_pad = self._pad(np.asarray(X, dtype=np.float32))
+                    self._x_ctx = torch.as_tensor(
+                        X_pad, device=self.device, dtype=torch.float32
+                    ).unsqueeze(0)
+                    self._y_ctx = torch.as_tensor(
+                        np.asarray(y, dtype=np.int64),
+                        device=self.device,
+                        dtype=torch.long,
+                    ).unsqueeze(0)
+                    self._n_ctx = n_train
         self.training_time_sec = 0.0
         return self
 
@@ -256,10 +290,10 @@ class TabDPTRecommender(BaseRecommender):
 
     def _predict_local(self, X: np.ndarray) -> np.ndarray:
         X_padded = self._pad(X)
-        # TabDPTModel is an nn.Module, so derive the dtype from its parameters.
-        model_dtype = next(self._model.parameters()).dtype
+        # Keep query in float32 so TabDPTModel applies fp32 preprocessing stats
+        # before casting to model dtype.
         x_qry = torch.as_tensor(
-            X_padded, device=self.device, dtype=model_dtype
+            X_padded, device=self.device, dtype=torch.float32
         ).unsqueeze(0)
 
         with torch.no_grad():
@@ -268,7 +302,7 @@ class TabDPTRecommender(BaseRecommender):
                     x_qry, self._kv_cache, self._n_ctx, self._stats
                 )
             else:
-                x_full = torch.cat([self._x_ctx.to(x_qry.dtype), x_qry], dim=1)
+                x_full = torch.cat([self._x_ctx.to(torch.float32), x_qry], dim=1)
                 logits = self._model(x_full, self._y_ctx, is_cls=True)
 
         if logits.ndim == 3:
